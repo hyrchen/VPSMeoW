@@ -107,6 +107,8 @@ button.more { width: 100%; margin: 0.5rem 0; }
 .src-state.bad i { background: var(--vm-bad); }
 .src-state.bad { color: var(--vm-bad); }
 .dash-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+.dash-grid > section { min-width: 0; }
+.item-title, .item-ai, .item-sum { overflow-wrap: anywhere; }
 .sec-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.5rem; }
 .sec-head h2 { margin: 0; }
 .sec-head a { font-size: 0.85rem; }
@@ -119,9 +121,10 @@ button.more { width: 100%; margin: 0.5rem 0; }
 .item-title a { color: inherit; text-decoration: none; }
 .item-title a:hover { color: var(--vm-accent); text-decoration: underline; }
 .item-ai, .item-sum { margin: 0; font-size: 0.9rem; line-height: 1.55; max-width: 72ch; }
-/* 未命中 / 基线条目降级显示。 */
-.item-off { background: transparent; }
+/* 未命中 / 基线条目降级显示：透明底、虚线框、标题变灰，并在元信息行标出原因。 */
+.item-off { background: transparent; border-style: dashed; }
 .item-off .item-title { font-weight: 500; color: var(--vm-muted); }
+.tag.off { background: transparent; border: 1px solid var(--vm-line); color: var(--vm-muted); }
 .item-sum { color: var(--vm-muted); display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .item-why { margin: 0.35rem 0 0; font-size: 0.8rem; }
 .src { font-weight: 600; color: #374151; }
@@ -158,7 +161,10 @@ button.watch.on { color: var(--vm-accent); border-color: var(--vm-accent); backg
 table.striped tbody tr:nth-child(odd) td { background: none; }
 tbody.sg > tr > td, tbody.sg-items > tr > td { border-bottom: 1px solid #f0eeeb; }
 tbody.sg-items > tr > td { background: #faf9f7; }
-tbody.sg-items > tr > td:first-child { padding-left: 1.25rem; }
+.table-wrap th { white-space: nowrap; }
+td.reason { min-width: 11em; }
+/* 明细行用左侧细线表达层级，时间列与汇总行对齐。 */
+tbody.sg-items > tr > td:first-child { box-shadow: inset 2px 0 0 #e8d5c6; }
 /* 明细行的事件与商家与汇总行相同，不再重复显示。 */
 tbody.sg-items > tr > td:nth-child(2) > *, tbody.sg-items > tr > td:nth-child(3) { visibility: hidden; }
 .sg-toggle { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 600; color: #1f2937; }
@@ -211,7 +217,10 @@ textarea { font-size: 0.9rem; }
 /* 表格内链接用中性色，橙色只留给导航、主按钮和命中/关注。 */
 td a { color: #1f2937; text-decoration: none; }
 td a:hover { color: var(--vm-accent); text-decoration: underline; }
-.tab:focus, select:focus:not(:focus-visible) { box-shadow: none; outline: none; }
+.tab:focus { box-shadow: none; outline: none; }
+/* 工具栏控件：聚焦用细描边（不是报错样式）；非默认筛选值用浅底标出。 */
+.toolbar select:focus, .toolbar input:focus { border-color: #9ca3af; box-shadow: 0 0 0 2px rgba(156, 163, 175, 0.25); }
+.toolbar select.active { background-color: var(--vm-accent-soft); border-color: #f3c9ad; }
 
 @media (max-width: 960px) {
   .dash-grid, .settings { grid-template-columns: 1fr; }

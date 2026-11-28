@@ -77,6 +77,17 @@
     }
   });
 
+  // ---- 工具栏：非默认筛选值加浅底，提示当前处于筛选状态 ----
+  function markFilters() {
+    document.querySelectorAll(".toolbar select").forEach(function (s) {
+      s.classList.toggle("active", s.selectedIndex > 0);
+    });
+  }
+  markFilters();
+  document.addEventListener("change", function (e) {
+    if (e.target.closest(".toolbar")) markFilters();
+  });
+
   // ---- 标签页 ----
   document.addEventListener("click", function (e) {
     var t = e.target.closest(".tab");

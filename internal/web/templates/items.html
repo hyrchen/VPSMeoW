@@ -6,6 +6,7 @@
     {{if .Author}}<span class="muted">@{{.Author}}</span>{{end}}
     <time class="muted" datetime="{{fmtFull .Published}}" title="{{fmtFull .Published}}">{{ago .Published}}</time>
     <span class="spacer"></span>
+    {{if eq .Status "filtered"}}<span class="tag off" title="{{.RuleReason}}">已过滤</span>{{else if eq .Status "baseline"}}<span class="tag off" title="首次扫描或超过 24 小时的旧内容，不处理">基线</span>{{end}}
     {{if aiOK .AIStatus}}
       {{if .AIKind}}<span class="tag kind-{{.AIKind}}">{{kindName .AIKind}}</span>{{end}}
       <span class="score {{if ge .Score 0.7}}hi{{else if ge .Score 0.4}}mid{{else}}lo{{end}}" title="AI {{pct .AIScore}} × 来源权重 = {{pct .Score}}">{{pct .Score}}</span>

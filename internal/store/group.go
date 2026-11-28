@@ -2,12 +2,12 @@ package store
 
 import "time"
 
-// StockGroup 是同一商家、同一事件类型在短时间内连续发生的一组库存事件。
-// 商家批量放货时往往一次放出十几个套餐，折叠后列表才看得出“谁在补货”。
+// StockGroup 是同一商家在短时间内连续发生的一组库存事件（补货与售罄可混合）。
+// 商家批量放货时往往一次放出十几个套餐，且会在补货/售罄之间来回切换，
+// 折叠后列表才看得出“谁在补货”。
 type StockGroup struct {
 	Merchant     string
 	MerchantName string
-	Type         string
 	Events       []*StockEvent // 按 seq 倒序
 }
 
@@ -37,6 +37,27 @@ func (g *StockGroup) Unique() []*StockEvent {
 // 实时刷新后可据此恢复展开状态。
 func (g *StockGroup) ID() int64 { return g.Earliest().Seq }
 
+func (g *StockGroup) TypeCount(typ string) int {
+	n := 0
+	for _, e := range g.Events {
+		if e.Type == typ {
+			n++
+		}
+	}
+	return n
+}
+
+// Type 为组内统一的事件类型；补货与售罄混合时返回 "mixed"。
+func (g *StockGroup) Type() string {
+	t := g.Events[0].Type
+	for _, e := range g.Events[1:] {
+		if e.Type != t {
+			return "mixed"
+		}
+	}
+	return t
+}
+
 func (g *StockGroup) Count(pushStatus string) int {
 	n := 0
 	for _, e := range g.Events {
@@ -57,21 +78,20 @@ func (g *StockGroup) MatchedCount() int {
 	return n
 }
 
-// GroupStock 把按 seq 倒序排列的事件折叠成组：
-// 相邻事件商家与类型相同、且时间间隔不超过 window 时归为一组。
-// 只合并相邻事件，保证组的顺序与时间线一致。
+// GroupStock 把按 seq 倒序排列的事件按商家折叠：事件与该商家当前组的最早事件
+// 间隔不超过 window 时并入该组，否则另起一组。不要求相邻，因此其他商家的事件
+// 插在中间时不会把同一波放货拆开；组按其最新事件的时间排序。
 func GroupStock(events []*StockEvent, window time.Duration) []*StockGroup {
 	var groups []*StockGroup
+	open := map[string]*StockGroup{}
 	for _, e := range events {
-		if n := len(groups); n > 0 {
-			g := groups[n-1]
-			last := g.Events[len(g.Events)-1]
-			if g.Merchant == e.Merchant && g.Type == e.Type && last.TS.Sub(e.TS) <= window {
-				g.Events = append(g.Events, e)
-				continue
-			}
+		if g, ok := open[e.Merchant]; ok && g.Earliest().TS.Sub(e.TS) <= window {
+			g.Events = append(g.Events, e)
+			continue
 		}
-		groups = append(groups, &StockGroup{Merchant: e.Merchant, MerchantName: e.MerchantName, Type: e.Type, Events: []*StockEvent{e}})
+		g := &StockGroup{Merchant: e.Merchant, MerchantName: e.MerchantName, Events: []*StockEvent{e}}
+		open[e.Merchant] = g
+		groups = append(groups, g)
 	}
 	return groups
 }

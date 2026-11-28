@@ -338,6 +338,21 @@ var funcs = template.FuncMap{
 		return t.In(app.CST).Format("2006-01-02 15:04:05")
 	},
 	"hm": func(t time.Time) string { return t.In(app.CST).Format("15:04") },
+	// dur 把有货持续秒数格式化为“38 分”“2 小时 5 分”这类短文本。
+	"dur": func(p *int64) string {
+		if p == nil {
+			return ""
+		}
+		d := time.Duration(*p) * time.Second
+		switch {
+		case d < time.Minute:
+			return fmt.Sprintf("%d 秒", int(d.Seconds()))
+		case d < time.Hour:
+			return fmt.Sprintf("%d 分", int(d.Minutes()))
+		default:
+			return fmt.Sprintf("%d 小时 %d 分", int(d.Hours()), int(d.Minutes())%60)
+		}
+	},
 	"sameMinute": func(a, b time.Time) bool {
 		return a.In(app.CST).Format("01-02 15:04") == b.In(app.CST).Format("01-02 15:04")
 	},

@@ -52,7 +52,7 @@
       <option value="">全部商家</option>
       {{range .Merchants}}<option value="{{.ID}}">{{.Name}}（{{.InStock}}/{{.Products}}）</option>{{end}}
     </select>
-    <input type="search" name="q" placeholder="搜索产品、产品线、配置，如 HKG、2C2G" aria-label="搜索">
+    <input type="search" name="q" placeholder="搜索产品或配置，如 HKG、2C2G" aria-label="搜索">
   </form>
   <div id="tab-products-body" aria-live="polite"><p class="muted">加载中…</p></div>
 </section>
