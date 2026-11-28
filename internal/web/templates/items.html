@@ -1,0 +1,64 @@
+{{define "item-card"}}
+<article class="item{{if ne .Status "matched"}} item-off{{end}}" id="item-{{.ID}}">
+  <div class="item-meta">
+    <span class="src src-{{.Source}}">{{sourceName .Source}}</span>
+    {{if .Category}}<span class="muted">{{catName .Source .Category}}</span>{{end}}
+    {{if .Author}}<span class="muted">@{{.Author}}</span>{{end}}
+    <time class="muted" datetime="{{fmtFull .Published}}" title="{{fmtFull .Published}}">{{ago .Published}}</time>
+    <span class="spacer"></span>
+    {{if aiOK .AIStatus}}
+      {{if .AIKind}}<span class="tag kind-{{.AIKind}}">{{kindName .AIKind}}</span>{{end}}
+      <span class="score {{if ge .Score 0.7}}hi{{else if ge .Score 0.4}}mid{{else}}lo{{end}}" title="AI {{pct .AIScore}} × 来源权重 = {{pct .Score}}">{{pct .Score}}</span>
+    {{else if degraded .}}
+      <span class="tag warn" title="{{.AIError}}">未甄别</span>
+    {{end}}
+    {{if eq .PushStatus "sent"}}<span class="push sent" title="已推送 {{fmtFull .PushedAt}}">已推送</span>
+    {{else if eq .PushStatus "pending"}}<span class="push pending" title="{{.PushError}}">待推送</span>
+    {{else if eq .PushStatus "dropped"}}<span class="push dropped" title="{{.PushError}}">已丢弃</span>{{end}}
+  </div>
+  <h3 class="item-title"><a href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a></h3>
+  {{if .AISummary}}<p class="item-ai">{{if .AIMerchant}}<b>{{.AIMerchant}}</b> · {{end}}{{.AISummary}}</p>
+  {{else if .Summary}}<p class="item-sum">{{.Summary}}</p>{{end}}
+  {{if or .AIReason (and .RuleReason (ne .Status "matched"))}}
+  <p class="item-why muted">
+    {{if .AIReason}}AI：{{.AIReason}}{{end}}
+    {{if ne .Status "matched"}}{{if eq .Status "baseline"}}基线{{else}}规则：{{.RuleReason}}{{end}}{{end}}
+  </p>{{end}}
+</article>
+{{end}}
+
+{{define "item-rows"}}
+{{range .Items}}{{template "item-card" .}}{{end}}
+{{if .Next}}
+<button class="secondary outline more" hx-get="/items/list?source={{.Query.Source}}&view={{.Query.View}}&kind={{.Query.Kind}}&q={{.Query.Q}}&before={{.Next}}" hx-target="this" hx-swap="outerHTML">加载更多</button>
+{{end}}
+{{end}}
+
+{{define "item-list"}}
+<div id="item-list" {{if and (not .Query.Q) (not .Query.Kind) (ne .Query.View "pushed")}}data-live="item"{{end}}>
+  {{template "item-rows" .}}
+  {{if not .Items}}<p class="empty">没有符合条件的内容。来源刚启用时会先建立基线，之后的新内容才会出现在这里。</p>{{end}}
+</div>
+{{end}}
+
+{{define "items"}}{{template "head" .}}
+{{with .Data}}
+<form class="toolbar" hx-get="/items/list" hx-target="#item-list" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" hx-push-url="true" onsubmit="return false">
+  <select name="source" aria-label="来源">
+    <option value="">全部来源</option>
+    {{range .Feeds}}<option value="{{.ID}}" {{if eq $.Data.Query.Source .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+  </select>
+  <select name="kind" aria-label="类型">
+    <option value="">全部类型</option>
+    {{range .Kinds}}<option value="{{.}}" {{if eq $.Data.Query.Kind .}}selected{{end}}>{{kindName .}}</option>{{end}}
+  </select>
+  <select name="view" aria-label="范围">
+    <option value="matched" {{if eq .Query.View "matched"}}selected{{end}}>命中规则</option>
+    <option value="pushed" {{if eq .Query.View "pushed"}}selected{{end}}>已推送</option>
+    <option value="all" {{if eq .Query.View "all"}}selected{{end}}>全部（含过滤）</option>
+  </select>
+  <input type="search" name="q" placeholder="搜索标题、摘要、商家、作者" value="{{.Query.Q}}" aria-label="搜索">
+</form>
+{{template "item-list" .}}
+{{end}}
+{{template "foot" .}}{{end}}

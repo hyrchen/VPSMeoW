@@ -1,0 +1,64 @@
+{{define "head"}}<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · VPSMeoW</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/pico.min.css">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <nav class="container">
+    <a class="brand" href="/"><img src="/static/favicon.svg" alt="" width="22" height="22">VPSMeoW</a>
+    <ul class="nav-links">
+      <li><a href="/" {{if eq .Active "dashboard"}}aria-current="page"{{end}}>总览</a></li>
+      <li><a href="/items" {{if eq .Active "items"}}aria-current="page"{{end}}>信息流</a></li>
+      <li><a href="/stock" {{if eq .Active "stock"}}aria-current="page"{{end}}>库存</a></li>
+      <li><a href="/settings" {{if eq .Active "settings"}}aria-current="page"{{end}}>设置</a></li>
+      <li><a href="/status" {{if eq .Active "status"}}aria-current="page"{{end}}>运行状态</a></li>
+    </ul>
+    <div class="nav-right">
+      <span id="live-dot" class="live-dot" data-state="off" title="实时连接状态"><i></i>实时</span>
+      <button class="link" hx-post="/logout">退出</button>
+    </div>
+  </nav>
+</header>
+<main class="container">
+{{end}}
+
+{{define "foot"}}
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "flash"}}<span class="flash {{if .OK}}ok{{else}}err{{end}}" role="status">{{.Msg}}</span>{{end}}
+
+{{define "auth"}}<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if .Setup}}初始化{{else}}登录{{end}} · VPSMeoW</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/pico.min.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="auth-body">
+<main class="auth">
+  <div class="auth-brand"><img src="/static/favicon.svg" alt="" width="40" height="40"><h1>VPSMeoW</h1></div>
+  <p class="muted">{{if .Setup}}首次使用，设置管理员账号。之后所有配置都在页面里完成。{{else}}补货、商家公告与博主文章的个人看板{{end}}</p>
+  <form method="post" action="{{if .Setup}}/setup{{else}}/login{{end}}">
+    <label>用户名<input name="username" autocomplete="username" required value="{{.Username}}" autofocus></label>
+    <label>密码<input name="password" type="password" autocomplete="{{if .Setup}}new-password{{else}}current-password{{end}}" required></label>
+    {{if .Error}}<p class="flash err" role="alert">{{.Error}}</p>{{end}}
+    <button type="submit">{{if .Setup}}创建账号并进入{{else}}登录{{end}}</button>
+  </form>
+</main>
+</body>
+</html>
+{{end}}

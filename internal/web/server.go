@@ -1,0 +1,413 @@
+// Package web 提供管理页面：服务端渲染（html/template）+ htmx 局部刷新 + SSE 实时更新。
+package web
+
+import (
+	"context"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/hyrchen/VPSMeoW/internal/ai"
+	"github.com/hyrchen/VPSMeoW/internal/app"
+	"github.com/hyrchen/VPSMeoW/internal/source"
+	"github.com/hyrchen/VPSMeoW/internal/store"
+)
+
+//go:embed templates/*.html
+var templateFS embed.FS
+
+//go:embed static
+var staticFS embed.FS
+
+const (
+	cookieName  = "vpsmeow_session"
+	sessionTTL  = 30 * 24 * time.Hour
+	pbkdf2Iters = 210000
+	authKey     = "auth"
+)
+
+type Server struct {
+	App  *app.App
+	tmpl *template.Template
+}
+
+func New(a *app.App) (*Server, error) {
+	tmpl, err := template.New("").Funcs(funcs).ParseFS(templateFS, "templates/*.html")
+	if err != nil {
+		return nil, fmt.Errorf("模板解析失败: %w", err)
+	}
+	return &Server{App: a, tmpl: tmpl}, nil
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	static, _ := fs.Sub(staticFS, "static")
+	mux.Handle("GET /static/", http.StripPrefix("/static/", cacheStatic(http.FileServerFS(static))))
+
+	mux.HandleFunc("GET /setup", s.setupPage)
+	mux.HandleFunc("POST /setup", s.setupSubmit)
+	mux.HandleFunc("GET /login", s.loginPage)
+	mux.HandleFunc("POST /login", s.loginSubmit)
+
+	auth := func(h http.HandlerFunc) http.Handler { return s.requireAuth(h) }
+	mux.Handle("POST /logout", auth(s.logout))
+	mux.Handle("GET /{$}", auth(s.dashboard))
+	mux.Handle("GET /items", auth(s.itemsPage))
+	mux.Handle("GET /items/list", auth(s.itemsList))
+	mux.Handle("GET /items/{id}", auth(s.itemRow))
+	mux.Handle("GET /stock", auth(s.stockPage))
+	mux.Handle("GET /stock/events", auth(s.stockEvents))
+	mux.Handle("GET /stock/products", auth(s.stockProducts))
+	mux.Handle("POST /stock/watch", auth(s.stockWatch))
+	mux.Handle("GET /settings", auth(s.settingsPage))
+	mux.Handle("POST /settings/{section}", auth(s.settingsSave))
+	mux.Handle("POST /actions/test-push", auth(s.testPush))
+	mux.Handle("POST /actions/test-ai", auth(s.testAI))
+	mux.Handle("POST /actions/run/{id}", auth(s.runNow))
+	mux.Handle("POST /actions/password", auth(s.changePassword))
+	mux.Handle("GET /status", auth(s.statusPage))
+	mux.Handle("GET /events", auth(s.sse))
+	return securityHeaders(mux)
+}
+
+func cacheStatic(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		h.ServeHTTP(w, r)
+	})
+}
+
+func securityHeaders(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		// 防 CSRF：非 GET 请求要求同源（浏览器会带 Origin / Sec-Fetch-Site）。
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+				http.Error(w, "跨站请求被拒绝", http.StatusForbidden)
+				return
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// ---- 认证 ----
+
+type credential struct {
+	User string
+	Salt []byte
+	Hash []byte
+}
+
+func (s *Server) loadCredential(ctx context.Context) (*credential, error) {
+	raw, ok, err := s.App.Store.Get(ctx, authKey)
+	if err != nil || !ok {
+		return nil, err
+	}
+	parts := strings.SplitN(raw, ":", 3)
+	if len(parts) != 3 {
+		return nil, fmt.Errorf("账号数据损坏")
+	}
+	salt, err1 := hex.DecodeString(parts[1])
+	hash, err2 := hex.DecodeString(parts[2])
+	if err1 != nil || err2 != nil {
+		return nil, fmt.Errorf("账号数据损坏")
+	}
+	return &credential{User: parts[0], Salt: salt, Hash: hash}, nil
+}
+
+func hashPassword(password string, salt []byte) []byte {
+	key, err := pbkdf2.Key(sha256.New, password, salt, pbkdf2Iters, 32)
+	if err != nil {
+		panic(err) // 参数固定，出错即程序缺陷
+	}
+	return key
+}
+
+func (s *Server) saveCredential(ctx context.Context, user, password string) error {
+	salt := make([]byte, 16)
+	rand.Read(salt)
+	// 用户名中不允许冒号，保证存储格式可解析。
+	return s.App.Store.Set(ctx, authKey, user+":"+hex.EncodeToString(salt)+":"+hex.EncodeToString(hashPassword(password, salt)))
+}
+
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request) error {
+	b := make([]byte, 32)
+	rand.Read(b)
+	token := base64.RawURLEncoding.EncodeToString(b)
+	if err := s.App.Store.CreateSession(r.Context(), token, time.Now().Add(sessionTTL)); err != nil {
+		return err
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", MaxAge: int(sessionTTL.Seconds()),
+	})
+	return nil
+}
+
+func (s *Server) requireAuth(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cred, err := s.loadCredential(r.Context())
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		if cred == nil {
+			redirect(w, r, "/setup")
+			return
+		}
+		c, err := r.Cookie(cookieName)
+		if err == nil {
+			ok, err := s.App.Store.ValidSession(r.Context(), c.Value)
+			if err != nil {
+				s.fail(w, err)
+				return
+			}
+			if ok {
+				next(w, r)
+				return
+			}
+		}
+		redirect(w, r, "/login")
+	})
+}
+
+// redirect 兼容 htmx：局部请求用 HX-Redirect 让整页跳转。
+func redirect(w http.ResponseWriter, r *http.Request, to string) {
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("HX-Redirect", to)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+func (s *Server) setupPage(w http.ResponseWriter, r *http.Request) {
+	cred, err := s.loadCredential(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if cred != nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	s.render(w, "auth", map[string]any{"Setup": true})
+}
+
+func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
+	cred, err := s.loadCredential(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if cred != nil {
+		http.Error(w, "账号已存在", http.StatusForbidden)
+		return
+	}
+	user := strings.TrimSpace(r.FormValue("username"))
+	pass := r.FormValue("password")
+	if user == "" || pass == "" || strings.Contains(user, ":") {
+		s.render(w, "auth", map[string]any{"Setup": true, "Error": "用户名和密码不能为空，用户名不能包含冒号"})
+		return
+	}
+	if err := s.saveCredential(r.Context(), user, pass); err != nil {
+		s.fail(w, err)
+		return
+	}
+	if err := s.startSession(w, r); err != nil {
+		s.fail(w, err)
+		return
+	}
+	http.Redirect(w, r, "/settings", http.StatusSeeOther)
+}
+
+func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
+	cred, err := s.loadCredential(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if cred == nil {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
+	s.render(w, "auth", map[string]any{})
+}
+
+func (s *Server) loginSubmit(w http.ResponseWriter, r *http.Request) {
+	cred, err := s.loadCredential(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if cred == nil {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
+	user := strings.TrimSpace(r.FormValue("username"))
+	hash := hashPassword(r.FormValue("password"), cred.Salt)
+	if subtle.ConstantTimeCompare([]byte(user), []byte(cred.User)) != 1 || subtle.ConstantTimeCompare(hash, cred.Hash) != 1 {
+		time.Sleep(500 * time.Millisecond) // 简单拖慢暴力尝试
+		w.WriteHeader(http.StatusUnauthorized)
+		s.render(w, "auth", map[string]any{"Error": "用户名或密码错误", "Username": user})
+		return
+	}
+	if err := s.startSession(w, r); err != nil {
+		s.fail(w, err)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(cookieName); err == nil {
+		_ = s.App.Store.DeleteSession(r.Context(), c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1})
+	redirect(w, r, "/login")
+}
+
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
+	user := strings.TrimSpace(r.FormValue("username"))
+	pass := r.FormValue("password")
+	if user == "" || pass == "" || strings.Contains(user, ":") {
+		s.flash(w, false, "用户名和密码不能为空，用户名不能包含冒号")
+		return
+	}
+	if err := s.saveCredential(r.Context(), user, pass); err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	// 改密后使其他会话失效，并为当前浏览器重新签发会话。
+	if err := s.App.Store.DeleteAllSessions(r.Context()); err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	if err := s.startSession(w, r); err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	s.flash(w, true, "账号已更新")
+}
+
+// ---- 渲染 ----
+
+func (s *Server) render(w http.ResponseWriter, name string, data any) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := s.tmpl.ExecuteTemplate(w, name, data); err != nil {
+		s.App.Log("error", "web", "模板渲染失败 "+name+"："+err.Error())
+	}
+}
+
+func (s *Server) fail(w http.ResponseWriter, err error) {
+	s.App.Log("error", "web", err.Error())
+	http.Error(w, "服务器内部错误："+err.Error(), http.StatusInternalServerError)
+}
+
+func (s *Server) flash(w http.ResponseWriter, ok bool, msg string) {
+	s.render(w, "flash", map[string]any{"OK": ok, "Msg": msg})
+}
+
+var funcs = template.FuncMap{
+	"fmtTime": func(t time.Time) string {
+		if t.IsZero() {
+			return "—"
+		}
+		return t.In(app.CST).Format("01-02 15:04")
+	},
+	"fmtFull": func(t time.Time) string {
+		if t.IsZero() {
+			return "—"
+		}
+		return t.In(app.CST).Format("2006-01-02 15:04:05")
+	},
+	"ago": func(t time.Time) string {
+		if t.IsZero() {
+			return "—"
+		}
+		d := time.Since(t)
+		switch {
+		case d < time.Minute:
+			return "刚刚"
+		case d < time.Hour:
+			return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
+		case d < 24*time.Hour:
+			return fmt.Sprintf("%d 小时前", int(d.Hours()))
+		default:
+			return fmt.Sprintf("%d 天前", int(d.Hours()/24))
+		}
+	},
+	"kindName": func(k string) string { return ai.KindNames[k] },
+	"sourceName": func(id string) string {
+		if f := source.FeedByID(id); f != nil {
+			return f.Name
+		}
+		return id
+	},
+	"catName": func(src, cat string) string {
+		if f := source.FeedByID(src); f != nil {
+			if n, ok := f.Categories[cat]; ok {
+				return n
+			}
+		}
+		return cat
+	},
+	"pct":      func(v float64) string { return fmt.Sprintf("%.0f", v*100) },
+	"degraded": app.Degraded,
+	"join":     strings.Join,
+	"lines":    func(v []string) string { return strings.Join(v, "\n") },
+	"groupLines": func(v [][]string) string {
+		out := make([]string, len(v))
+		for i, g := range v {
+			out[i] = strings.Join(g, "+")
+		}
+		return strings.Join(out, "\n")
+	},
+	"contains": func(list []string, v string) bool {
+		for _, x := range list {
+			if x == v {
+				return true
+			}
+		}
+		return false
+	},
+	"mbToGB": func(v float64) string { return fmt.Sprintf("%g", v/1024) },
+	"num":    func(v float64) string { return fmt.Sprintf("%g", v) },
+	"deref": func(p *int64) int64 {
+		if p == nil {
+			return 0
+		}
+		return *p
+	},
+	"aiOK": func(st string) bool { return st == store.AIOK },
+	// lineLabel：部分商家的产品线只是内部编号（如 "28"、"pr"），对人无意义，不展示。
+	"lineLabel": func(line string) string {
+		if len([]rune(line)) <= 4 {
+			return ""
+		}
+		return line
+	},
+	// dict2 为 watch-btn 片段构造参数。
+	"dict2": func(id string, watching bool) map[string]any { return map[string]any{"ID": id, "Watching": watching} },
+	"merchantKnown": func(list []source.Merchant, id string) bool {
+		for _, m := range list {
+			if m.ID == id {
+				return true
+			}
+		}
+		return false
+	},
+}
