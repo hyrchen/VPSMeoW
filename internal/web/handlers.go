@@ -183,6 +183,10 @@ func (s *Server) stockEvents(w http.ResponseWriter, r *http.Request) {
 		s.render(w, "stock-rows", data)
 		return
 	}
+	// 筛选时同步地址栏（实时刷新请求带 refresh=1，不改地址）。
+	if r.URL.Query().Get("refresh") == "" {
+		w.Header().Set("HX-Replace-Url", "/stock?"+r.URL.RawQuery)
+	}
 	s.render(w, "stock-table", data)
 }
 

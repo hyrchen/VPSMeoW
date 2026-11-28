@@ -28,11 +28,11 @@
 <tbody class="sg" data-group="{{.ID}}" data-count="{{len .Events}}">
 <tr class="sg-head">
   <td class="nowrap muted num" title="{{fmtFull .Earliest.TS}} – {{fmtFull .Latest.TS}}">{{if sameMinute .Earliest.TS .Latest.TS}}{{fmtTime .Latest.TS}}{{else}}{{fmtTime .Earliest.TS}}–{{hm .Latest.TS}}{{end}}</td>
-  <td class="nowrap">{{if eq .Type "mixed"}}<span class="ev ev-restock" title="补货 {{.TypeCount "restock"}} 次">补 {{.TypeCount "restock"}}</span> <span class="ev ev-soldout" title="售罄 {{.TypeCount "soldout"}} 次">罄 {{.TypeCount "soldout"}}</span>{{else}}<span class="ev ev-{{.Type}}">{{if eq .Type "restock"}}补货{{else}}售罄{{end}}</span>{{end}}</td>
+  <td class="nowrap">{{if eq .Type "mixed"}}<span class="ev ev-restock" title="补货 {{.TypeCount "restock"}} 次">补 {{.TypeCount "restock"}}</span> <span class="ev ev-soldout" title="售罄 {{.TypeCount "soldout"}} 次">罄 {{.TypeCount "soldout"}}</span>{{else}}<span class="ev ev-{{.Type}}">{{if eq .Type "restock"}}补货{{else}}售罄{{end}} {{len .Events}}</span>{{end}}</td>
   <td class="nowrap">{{.MerchantName}}</td>
   <td>
     <button type="button" class="sg-toggle" aria-expanded="false" aria-controls="sg-items-{{.ID}}">
-      <span class="sg-caret" aria-hidden="true"></span>{{.Products}} 个产品{{if ne .Products (len .Events)}} · {{len .Events}} 次变化{{end}}
+      <span class="sg-caret" aria-hidden="true"></span>{{.Products}} 个产品
     </button>
     <div class="muted small sg-preview">{{preview .Unique 3}}</div>
   </td>
@@ -52,7 +52,7 @@
 {{end}}
 
 {{define "stock-table"}}
-<div id="stock-table" class="table-wrap" data-refresh="/stock/events?merchant={{.Query.Merchant}}&type={{.Query.Type}}&matched={{if .Query.Matched}}1{{end}}&q={{.Query.Q}}">
+<div id="stock-table" class="table-wrap" data-refresh="/stock/events?refresh=1&merchant={{.Query.Merchant}}&type={{.Query.Type}}&matched={{if .Query.Matched}}1{{end}}&q={{.Query.Q}}">
 <table class="striped">
   <thead><tr><th>时间</th><th>事件</th><th>商家</th><th>产品</th><th>说明</th><th>推送</th></tr></thead>
   {{template "stock-rows" .}}

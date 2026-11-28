@@ -39,8 +39,9 @@
 <div id="item-list" {{if and (not .Query.Q) (not .Query.Kind) (ne .Query.View "pushed")}}data-live="item"{{end}}>
   {{template "item-rows" .}}
   {{if not .Items}}<p class="empty">
-    {{if or .Query.Q .Query.Kind .Query.Source (eq .Query.View "pushed")}}没有符合筛选条件的内容。
-    {{else if ne .Query.View "all"}}还没有命中规则的内容。<a href="/items?view=all">查看全部已抓取内容</a>，或到设置里调整规则。
+    {{if ne .Query.View "all"}}{{if eq .Query.View "pushed"}}还没有已推送的内容{{else}}还没有命中规则的内容{{end}}{{if or .Query.Q .Query.Kind .Query.Source}}（当前有筛选条件）{{end}}。
+      <a href="/items?source={{.Query.Source}}&kind={{.Query.Kind}}&view=all&q={{.Query.Q}}">查看全部已抓取内容</a>，或到<a href="/settings">设置</a>里调整规则。
+    {{else if or .Query.Q .Query.Kind .Query.Source}}没有符合筛选条件的内容。<a href="/items?view=all">清除筛选</a>
     {{else}}还没有抓取到内容。来源首次扫描只建立基线，之后的新内容才会出现在这里。{{end}}
   </p>{{end}}
 </div>

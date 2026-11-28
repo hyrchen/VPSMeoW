@@ -41,6 +41,21 @@ type Server struct {
 	tmpl *template.Template
 }
 
+// assetVersion 为内嵌静态文件内容的短哈希，拼到资源 URL 上。
+// 静态资源设置了长缓存，升级后 URL 变化才能让浏览器取到新文件。
+var assetVersion = func() string {
+	h := sha256.New()
+	fs.WalkDir(staticFS, "static", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			data, _ := staticFS.ReadFile(path)
+			h.Write([]byte(path))
+			h.Write(data)
+		}
+		return nil
+	})
+	return hex.EncodeToString(h.Sum(nil))[:10]
+}()
+
 func New(a *app.App) (*Server, error) {
 	tmpl, err := template.New("").Funcs(funcs).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
@@ -337,7 +352,8 @@ var funcs = template.FuncMap{
 		}
 		return t.In(app.CST).Format("2006-01-02 15:04:05")
 	},
-	"hm": func(t time.Time) string { return t.In(app.CST).Format("15:04") },
+	"hm":    func(t time.Time) string { return t.In(app.CST).Format("15:04") },
+	"asset": func(name string) string { return "/static/" + name + "?v=" + assetVersion },
 	// dur 把有货持续秒数格式化为“38 分”“2 小时 5 分”这类短文本。
 	"dur": func(p *int64) string {
 		if p == nil {

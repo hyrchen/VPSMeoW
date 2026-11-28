@@ -4,16 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · VPSMeoW</title>
-<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/pico.min.css">
-<link rel="stylesheet" href="/static/app.css">
-<script src="/static/htmx.min.js" defer></script>
-<script src="/static/app.js" defer></script>
+<link rel="icon" href="{{asset "favicon.svg"}}" type="image/svg+xml">
+<link rel="stylesheet" href="{{asset "pico.min.css"}}">
+<link rel="stylesheet" href="{{asset "app.css"}}">
+<script src="{{asset "htmx.min.js"}}" defer></script>
+<script src="{{asset "app.js"}}" defer></script>
 </head>
 <body>
 <header class="topbar">
   <nav class="container">
-    <a class="brand" href="/"><img src="/static/favicon.svg" alt="" width="22" height="22">VPSMeoW</a>
+    <a class="brand" href="/"><img src="{{asset "favicon.svg"}}" alt="" width="22" height="22">VPSMeoW</a>
     <ul class="nav-links">
       <li><a href="/" {{if eq .Active "dashboard"}}aria-current="page"{{end}}>总览</a></li>
       <li><a href="/items" {{if eq .Active "items"}}aria-current="page"{{end}}>信息流</a></li>
@@ -44,13 +44,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{if .Setup}}初始化{{else}}登录{{end}} · VPSMeoW</title>
-<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/pico.min.css">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="{{asset "favicon.svg"}}" type="image/svg+xml">
+<link rel="stylesheet" href="{{asset "pico.min.css"}}">
+<link rel="stylesheet" href="{{asset "app.css"}}">
 </head>
 <body class="auth-body">
 <main class="auth">
-  <div class="auth-brand"><img src="/static/favicon.svg" alt="" width="40" height="40"><h1>VPSMeoW</h1></div>
+  <div class="auth-brand"><img src="{{asset "favicon.svg"}}" alt="" width="40" height="40"><h1>VPSMeoW</h1></div>
   <p class="muted">{{if .Setup}}首次使用，设置管理员账号。之后所有配置都在页面里完成。{{else}}补货、商家公告与博主文章的个人看板{{end}}</p>
   <form method="post" action="{{if .Setup}}/setup{{else}}/login{{end}}">
     <label>用户名<input name="username" autocomplete="username" required value="{{.Username}}" autofocus></label>
