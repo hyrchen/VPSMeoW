@@ -89,6 +89,13 @@ func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("创建数据目录失败: %w", err)
 	}
+	// 提前检查可写，把 SQLite 晦涩的 "unable to open database file (14)" 换成可操作的提示。
+	probe, err := os.CreateTemp(filepath.Dir(path), ".write-test-*")
+	if err != nil {
+		return nil, fmt.Errorf("数据目录 %s 不可写（当前用户 uid=%d），请检查挂载目录的属主与权限: %w", filepath.Dir(path), os.Getuid(), err)
+	}
+	probe.Close()
+	os.Remove(probe.Name())
 	// WAL + busy_timeout：允许页面读与后台写并发，避免 SQLITE_BUSY。
 	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)

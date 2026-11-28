@@ -38,7 +38,8 @@ docker run -d --name vpsmeow --restart unless-stopped -p 8080:8080 -v vpsmeow-da
 打开 `http://服务器IP:8080`，首次访问会要求创建管理员账号，之后在“设置”页填写 MeoW 昵称和 AI 接口即可。不需要任何环境变量，全部配置保存在 `/data/vpsmeow.db`。
 
 - 更新：`docker pull ghcr.io/hyrchen/vpsmeow:latest`，删除旧容器后用同一命令重新创建，数据卷保留。
-- 镜像约 7 MB（scratch + 静态二进制），支持 amd64 / arm64，以非 root 用户运行。
+- 镜像约 7 MB（scratch + 静态二进制），支持 amd64 / arm64。
+- 数据也可以放在宿主机目录：把 `-v vpsmeow-data:/data` 换成 `-v /opt/vpsmeow:/data`。容器默认以 root 运行以便写入此类目录；如需非 root，可加 `--user 1000:1000` 并让该目录属于对应用户。
 - 页面本身不提供 HTTPS；需要公网访问时建议放在反向代理后面，或只监听 `127.0.0.1` 再通过 SSH 隧道访问。
 - 忘记密码：`docker stop vpsmeow && docker run --rm -v vpsmeow-data:/data ghcr.io/hyrchen/vpsmeow:latest -reset-auth && docker start vpsmeow`，再次访问会进入初始化页，其他数据保留。
 
