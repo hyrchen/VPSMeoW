@@ -1,41 +1,3 @@
-{{define "stock-row"}}
-<tr id="stock-{{.Seq}}" data-type="{{.Type}}" data-matched="{{if .Matched}}1{{else}}0{{end}}" data-product="{{.ProductID}}">
-  <td class="nowrap muted num" title="{{fmtFull .TS}}">{{fmtTime .TS}}</td>
-  <td><span class="ev ev-{{.Type}}">{{if eq .Type "restock"}}补货{{else}}售罄{{end}}</span></td>
-  <td class="nowrap">{{.MerchantName}}</td>
-  <td>
-    {{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{else}}{{.Name}}{{end}}
-    <div class="muted small">{{.SpecText}}{{with lineLabel .Line}} · {{.}}{{end}}</div>
-  </td>
-  <td class="muted small">
-    {{if .StockQty}}剩 {{deref .StockQty}} · {{end}}{{if .InStockSec}}持续 {{deref .InStockSec}}s · {{end}}{{.MatchReason}}
-  </td>
-  <td class="nowrap">
-    {{if eq .PushStatus "sent"}}<span class="push sent">已推送</span>
-    {{else if eq .PushStatus "pending"}}<span class="push pending" title="{{.PushError}}">待重试</span>
-    {{else if eq .PushStatus "dropped"}}<span class="push dropped" title="{{.PushError}}">已丢弃</span>
-    {{else}}<span class="muted">—</span>{{end}}
-  </td>
-</tr>
-{{end}}
-
-{{define "stock-rows"}}
-{{range .Events}}{{template "stock-row" .}}{{end}}
-{{if .Next}}<tr class="more-row"><td colspan="6"><button class="secondary outline more" hx-get="/stock/events?merchant={{.Query.Merchant}}&type={{.Query.Type}}&matched={{if .Query.Matched}}1{{end}}&q={{.Query.Q}}&before={{.Next}}" hx-target="closest tr" hx-swap="outerHTML">加载更多</button></td></tr>{{end}}
-{{end}}
-
-{{define "stock-table"}}
-<div id="stock-table" class="table-wrap">
-<table class="striped">
-  <thead><tr><th>时间</th><th>事件</th><th>商家</th><th>产品</th><th>说明</th><th>推送</th></tr></thead>
-  <tbody {{if and (not .Query.Merchant) (not .Query.Type) (not .Query.Matched) (not .Query.Q)}}data-live="stock"{{end}}>
-    {{template "stock-rows" .}}
-    {{if not .Events}}<tr class="empty"><td colspan="6">暂无事件。StockPing 首次启动只建立基线，之后发生的补货与售罄会实时出现在这里。</td></tr>{{end}}
-  </tbody>
-</table>
-</div>
-{{end}}
-
 {{define "watch-btn"}}<button class="watch {{if .Watching}}on{{end}}" hx-post="/stock/watch" hx-vals='{"id": "{{.ID}}"}' hx-swap="outerHTML" aria-pressed="{{if .Watching}}true{{else}}false{{end}}">{{if .Watching}}★ 已关注{{else}}☆ 关注{{end}}</button>{{end}}
 
 {{define "stock-products"}}
@@ -94,13 +56,5 @@
   </form>
   <div id="tab-products-body" aria-live="polite"><p class="muted">加载中…</p></div>
 </section>
-<script>
-document.querySelectorAll(".tab").forEach(function (t) {
-  t.addEventListener("click", function () {
-    document.querySelectorAll(".tab").forEach(function (x) { x.setAttribute("aria-selected", x === t); });
-    document.querySelectorAll(".tab-panel").forEach(function (p) { p.hidden = p.id !== "tab-" + t.dataset.tab; });
-  });
-});
-</script>
 {{end}}
 {{template "foot" .}}{{end}}

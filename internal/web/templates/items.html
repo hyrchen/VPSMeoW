@@ -37,13 +37,17 @@
 {{define "item-list"}}
 <div id="item-list" {{if and (not .Query.Q) (not .Query.Kind) (ne .Query.View "pushed")}}data-live="item"{{end}}>
   {{template "item-rows" .}}
-  {{if not .Items}}<p class="empty">没有符合条件的内容。来源刚启用时会先建立基线，之后的新内容才会出现在这里。</p>{{end}}
+  {{if not .Items}}<p class="empty">
+    {{if or .Query.Q .Query.Kind .Query.Source (eq .Query.View "pushed")}}没有符合筛选条件的内容。
+    {{else if ne .Query.View "all"}}还没有命中规则的内容。<a href="/items?view=all">查看全部已抓取内容</a>，或到设置里调整规则。
+    {{else}}还没有抓取到内容。来源首次扫描只建立基线，之后的新内容才会出现在这里。{{end}}
+  </p>{{end}}
 </div>
 {{end}}
 
 {{define "items"}}{{template "head" .}}
 {{with .Data}}
-<form class="toolbar" hx-get="/items/list" hx-target="#item-list" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" hx-push-url="true" onsubmit="return false">
+<form class="toolbar" hx-get="/items/list" hx-target="#item-list" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" onsubmit="return false">
   <select name="source" aria-label="来源">
     <option value="">全部来源</option>
     {{range .Feeds}}<option value="{{.ID}}" {{if eq $.Data.Query.Source .ID}}selected{{end}}>{{.Name}}</option>{{end}}

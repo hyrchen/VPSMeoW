@@ -42,7 +42,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	stock, err := s.App.Store.ListStockEvents(ctx, store.StockQuery{Type: "restock", Matched: true, LatestPerProduct: true, Limit: 10})
+	stock, err := s.recentStock(ctx)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -90,8 +90,13 @@ func (s *Server) itemsPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // itemsList 返回列表片段（筛选、翻页由 htmx 请求）。
+// 筛选后通过 HX-Replace-Url 把地址栏换成完整页面地址，刷新、后退和分享都能得到完整页面。
 func (s *Server) itemsList(w http.ResponseWriter, r *http.Request) {
 	q := parseItemQuery(r)
+	if r.Header.Get("HX-Request") != "true" {
+		http.Redirect(w, r, "/items?"+r.URL.RawQuery, http.StatusSeeOther)
+		return
+	}
 	data, err := s.itemsData(r.Context(), q)
 	if err != nil {
 		s.fail(w, err)
@@ -101,6 +106,7 @@ func (s *Server) itemsList(w http.ResponseWriter, r *http.Request) {
 		s.render(w, "item-rows", data)
 		return
 	}
+	w.Header().Set("HX-Replace-Url", "/items?"+r.URL.RawQuery)
 	s.render(w, "item-list", data)
 }
 
@@ -123,18 +129,30 @@ func (s *Server) itemRow(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) stockPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	events, err := s.App.Store.ListStockEvents(ctx, parseStockQuery(r))
+	q := parseStockQuery(r)
+	events, err := s.App.Store.ListStockEvents(ctx, q)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	merchants, merr := s.App.StockPing.Merchants(ctx)
 	sort.Slice(merchants, func(i, j int) bool { return merchants[i].Name < merchants[j].Name })
-	data := map[string]any{"Events": events, "Merchants": merchants, "Query": parseStockQuery(r), "Next": nextSeq(events, 50)}
+	data := stockData(events, q)
+	data["Merchants"] = merchants
 	if merr != nil {
 		data["MerchantErr"] = merr.Error()
 	}
 	s.render(w, "stock", page{Title: "库存", Active: "stock", Data: data})
+}
+
+// groupWindow：同一商家相邻事件间隔不超过该值时折叠为一组。
+const groupWindow = 10 * time.Minute
+
+// stockPageSize 按事件条数分页；一组恰好跨页时会拆成两段，影响很小。
+const stockPageSize = 150
+
+func stockData(events []*store.StockEvent, q store.StockQuery) map[string]any {
+	return map[string]any{"Groups": store.GroupStock(events, groupWindow), "Query": q, "Next": nextSeq(events, q.Limit)}
 }
 
 func parseStockQuery(r *http.Request) store.StockQuery {
@@ -142,7 +160,7 @@ func parseStockQuery(r *http.Request) store.StockQuery {
 	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
 	return store.StockQuery{
 		Merchant: q.Get("merchant"), Type: q.Get("type"), Matched: q.Get("matched") == "1",
-		Q: strings.TrimSpace(q.Get("q")), Before: before, Limit: 50,
+		Q: strings.TrimSpace(q.Get("q")), Before: before, Limit: stockPageSize,
 	}
 }
 
@@ -155,21 +173,36 @@ func nextSeq(events []*store.StockEvent, limit int) int64 {
 
 func (s *Server) stockEvents(w http.ResponseWriter, r *http.Request) {
 	q := parseStockQuery(r)
-	if seq, _ := strconv.ParseInt(r.URL.Query().Get("seq"), 10, 64); seq > 0 {
-		// SSE 单条插入：取 seq 对应事件。
-		q = store.StockQuery{Before: seq + 1, Limit: 1}
-	}
 	events, err := s.App.Store.ListStockEvents(r.Context(), q)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	data := map[string]any{"Events": events, "Query": q, "Next": nextSeq(events, q.Limit)}
+	data := stockData(events, q)
 	if q.Before > 0 {
 		s.render(w, "stock-rows", data)
 		return
 	}
 	s.render(w, "stock-table", data)
+}
+
+// recentStock 为总览取最近命中的补货并折叠，最多 8 组。
+func (s *Server) recentStock(ctx context.Context) ([]*store.StockGroup, error) {
+	events, err := s.App.Store.ListStockEvents(ctx, store.StockQuery{Type: "restock", Matched: true, Limit: 200})
+	if err != nil {
+		return nil, err
+	}
+	groups := store.GroupStock(events, groupWindow)
+	return groups[:min(len(groups), 8)], nil
+}
+
+func (s *Server) stockRecent(w http.ResponseWriter, r *http.Request) {
+	groups, err := s.recentStock(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.render(w, "dash-stock", groups)
 }
 
 // stockProducts 展示 StockPing 当前有货产品（实时查询，带短缓存）。

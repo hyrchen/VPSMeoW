@@ -154,6 +154,20 @@ button.more { width: 100%; margin: 0.5rem 0; }
 .tab[aria-selected="true"] { color: var(--vm-accent); border-bottom-color: var(--vm-accent); font-weight: 600; }
 button.watch { background: none; border: 1px solid var(--vm-line); color: var(--vm-muted); padding: 0.15rem 0.55rem; font-size: 0.82rem; margin: 0; width: auto; }
 button.watch.on { color: var(--vm-accent); border-color: var(--vm-accent); background: var(--vm-accent-soft); }
+/* 折叠分组：汇总行 + 可展开明细。多 tbody 时 Pico 的斑马纹按 tbody 计算，统一改为分隔线。 */
+table.striped tbody tr:nth-child(odd) td { background: none; }
+tbody.sg > tr > td, tbody.sg-items > tr > td { border-bottom: 1px solid #f0eeeb; }
+tbody.sg-items > tr > td { background: #faf9f7; }
+tbody.sg-items > tr > td:first-child { padding-left: 1.25rem; }
+/* 明细行的事件与商家与汇总行相同，不再重复显示。 */
+tbody.sg-items > tr > td:nth-child(2) > *, tbody.sg-items > tr > td:nth-child(3) { visibility: hidden; }
+.sg-toggle { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 600; color: #1f2937; }
+.sg-toggle:hover { color: var(--vm-accent); }
+.sg-toggle:focus-visible { outline: 2px solid var(--vm-accent); outline-offset: 2px; border-radius: 4px; }
+.sg-caret { width: 0; height: 0; border-left: 5px solid currentColor; border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform 0.15s ease; }
+.sg-toggle[aria-expanded="true"] .sg-caret { transform: rotate(90deg); }
+.sg-preview { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 1; line-clamp: 1; -webkit-box-orient: vertical; }
+tbody.flash-new > tr > td { animation: flash-new 2.4s ease-out; }
 
 /* 设置 */
 .settings { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 2rem; align-items: start; }
@@ -161,6 +175,9 @@ button.watch.on { color: var(--vm-accent); border-color: var(--vm-accent); backg
 .toc a { color: var(--vm-muted); text-decoration: none; padding: 0.3rem 0.6rem; border-radius: 6px; font-size: 0.9rem; }
 .toc a:hover { background: var(--vm-surface); color: inherit; }
 .toc a[aria-current] { color: var(--vm-accent); background: var(--vm-accent-soft); font-weight: 600; }
+/* 未保存的分区：目录项加圆点，保存按钮旁出现提示。 */
+.toc a.dirty::after { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--vm-warn); margin-left: 0.4rem; vertical-align: middle; }
+form.dirty .actions .result:empty::before { content: "有未保存的修改"; color: var(--vm-warn); font-size: 0.85rem; }
 .settings-body { max-width: 960px; }
 .settings .card h2 small, .settings .card h2 a { font-weight: 400; margin-left: 0.4rem; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1rem; }
@@ -215,10 +232,13 @@ td a:hover { color: var(--vm-accent); text-decoration: underline; }
   /* 窄屏表格改为每行一张卡片：单元格顺排换行，隐藏表头。 */
   .table-wrap thead { display: none; }
   .table-wrap table, .table-wrap tbody { display: block; }
+  .table-wrap tbody[hidden] { display: none; }
+  .table-wrap tbody.sg-items > tr { background: #faf9f7; padding-left: 1.25rem; }
+  .table-wrap tbody.sg-items > tr > td:nth-child(2), .table-wrap tbody.sg-items > tr > td:nth-child(3) { display: none; }
+  .table-wrap tr.empty td, .table-wrap tbody.more-row td { flex-basis: 100%; }
   .table-wrap tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0.6rem; padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--vm-line); }
   .table-wrap td { display: block; padding: 0 !important; border: 0 !important; background: none !important; }
   .table-wrap td:nth-child(4) { flex-basis: 100%; order: 5; }
   .table-wrap td:nth-child(5), .table-wrap td:nth-child(6) { order: 6; }
-  .table-wrap tr.empty td, .table-wrap tr.more-row td { flex-basis: 100%; }
   table.compact td:nth-child(4) { width: auto; }
 }

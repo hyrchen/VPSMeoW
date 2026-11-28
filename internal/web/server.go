@@ -67,6 +67,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /items/{id}", auth(s.itemRow))
 	mux.Handle("GET /stock", auth(s.stockPage))
 	mux.Handle("GET /stock/events", auth(s.stockEvents))
+	mux.Handle("GET /stock/recent", auth(s.stockRecent))
 	mux.Handle("GET /stock/products", auth(s.stockProducts))
 	mux.Handle("POST /stock/watch", auth(s.stockWatch))
 	mux.Handle("GET /settings", auth(s.settingsPage))
@@ -92,6 +93,8 @@ func securityHeaders(h http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "same-origin")
+		// 同一地址可能返回整页或片段，避免浏览器缓存混用。
+		w.Header().Set("Vary", "HX-Request")
 		// 防 CSRF：非 GET 请求要求同源（浏览器会带 Origin / Sec-Fetch-Site）。
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
@@ -333,6 +336,21 @@ var funcs = template.FuncMap{
 			return "—"
 		}
 		return t.In(app.CST).Format("2006-01-02 15:04:05")
+	},
+	"hm": func(t time.Time) string { return t.In(app.CST).Format("15:04") },
+	"sameMinute": func(a, b time.Time) bool {
+		return a.In(app.CST).Format("01-02 15:04") == b.In(app.CST).Format("01-02 15:04")
+	},
+	// preview 列出组内前 n 个产品名，其余以“等”收尾。
+	"preview": func(events []*store.StockEvent, n int) string {
+		var names []string
+		for i, e := range events {
+			if i == n {
+				return strings.Join(names, "、") + " 等"
+			}
+			names = append(names, e.Name)
+		}
+		return strings.Join(names, "、")
 	},
 	"ago": func(t time.Time) string {
 		if t.IsZero() {

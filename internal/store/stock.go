@@ -85,11 +85,9 @@ type StockQuery struct {
 	Merchant string
 	Type     string
 	Matched  bool
-	// LatestPerProduct：每个产品只保留最新一条（总览去重用）。
-	LatestPerProduct bool
-	Q                string
-	Before           int64
-	Limit            int
+	Q        string
+	Before   int64
+	Limit    int
 }
 
 func (s *Store) ListStockEvents(ctx context.Context, q StockQuery) ([]*StockEvent, error) {
@@ -114,13 +112,6 @@ func (s *Store) ListStockEvents(ctx context.Context, q StockQuery) ([]*StockEven
 	if q.Before > 0 {
 		where = append(where, "seq < ?")
 		args = append(args, q.Before)
-	}
-	if q.LatestPerProduct {
-		cond := ""
-		if len(where) > 0 {
-			cond = " WHERE " + strings.Join(where, " AND ")
-		}
-		where = []string{"seq IN (SELECT MAX(seq) FROM stock_events" + cond + " GROUP BY product_id)"}
 	}
 	sqlText := `SELECT ` + stockCols + ` FROM stock_events`
 	if len(where) > 0 {

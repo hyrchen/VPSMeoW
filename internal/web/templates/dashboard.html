@@ -25,14 +25,8 @@
     </div>
   </section>
   <section>
-    <header class="sec-head"><h2>命中补货 <small class="muted">每个产品只显示最新一次</small></h2><a href="/stock">全部库存 →</a></header>
-    <div class="table-wrap">
-    <table class="striped compact">
-      <tbody data-live="stock" data-live-filter="restock-matched">
-        {{range .Stock}}{{template "stock-row" .}}{{else}}<tr class="empty"><td colspan="6">还没有符合条件的补货。</td></tr>{{end}}
-      </tbody>
-    </table>
-    </div>
+    <header class="sec-head"><h2>命中补货 <small class="muted">同一商家 10 分钟内的补货合为一组</small></h2><a href="/stock">全部库存 →</a></header>
+    {{template "dash-stock" .Stock}}
   </section>
 </div>
 {{end}}
