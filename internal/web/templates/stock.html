@@ -1,20 +1,37 @@
 {{define "watch-btn"}}<button class="watch {{if .Watching}}on{{end}}" hx-post="/stock/watch" hx-vals='{"id": "{{.ID}}"}' hx-swap="outerHTML" aria-pressed="{{if .Watching}}true{{else}}false{{end}}">{{if .Watching}}★ 已关注{{else}}☆ 关注{{end}}</button>{{end}}
 
 {{define "stock-products"}}
-<p class="muted small">当前有货 {{len .Products}} 个{{if ne (len .Products) .Total}}（共 {{.Total}} 个，已筛选）{{end}}。关注的产品补货时一定推送，不受商家和配置条件限制。</p>
+<p class="muted small">
+  {{if eq .Matched .Total}}共 {{.Total}} 个产品{{else}}筛选出 {{.Matched}} 个（共 {{.Total}} 个）{{end}}{{if gt .Matched .Limit}}，只显示前 {{.Limit}} 个，请按商家或关键词缩小范围{{end}}。
+  关注的产品补货时一定推送，不受商家和配置条件限制。
+</p>
 <div class="table-wrap">
 <table class="striped">
   <thead><tr><th>商家</th><th>产品</th><th>配置</th><th>状态</th><th></th></tr></thead>
   <tbody>
+  {{range .Missing}}
+  <tr>
+    <td class="nowrap muted">—</td>
+    <td class="muted">{{.}}<div class="small">StockPing 中已找不到该产品，可能已下架或改了 ID</div></td>
+    <td></td>
+    <td class="nowrap"><span class="ev ev-soldout">已下架</span></td>
+    <td class="nowrap">{{template "watch-btn" (dict2 . true)}}</td>
+  </tr>
+  {{end}}
   {{range .Products}}
   <tr>
     <td class="nowrap">{{.MerchantName}}</td>
     <td><a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{with lineLabel .Line}}<div class="muted small">{{.}}</div>{{end}}</td>
     <td class="small">{{.SpecText}}</td>
-    <td class="nowrap"><span class="ev ev-restock">{{if eq .Status "preorder"}}预订{{else}}有货{{end}}</span>{{if .StockQty}} <span class="muted small">剩 {{deref .StockQty}}</span>{{end}}</td>
+    <td class="nowrap">
+      {{if eq .Status "preorder"}}<span class="ev ev-restock">预订</span>
+      {{else if .InStock}}<span class="ev ev-restock">有货</span>{{if .StockQty}} <span class="muted small">剩 {{deref .StockQty}}</span>{{end}}
+      {{else if eq .Status "sold_out"}}<span class="ev ev-soldout">售罄</span>
+      {{else}}<span class="ev ev-soldout">未知</span>{{end}}
+    </td>
     <td class="nowrap">{{template "watch-btn" (dict2 .ID (contains $.Watch .ID))}}</td>
   </tr>
-  {{else}}<tr class="empty"><td colspan="5">没有符合条件的有货产品。</td></tr>{{end}}
+  {{else}}{{if not .Missing}}<tr class="empty"><td colspan="5">没有符合条件的产品。</td></tr>{{end}}{{end}}
   </tbody>
 </table>
 </div>
@@ -25,7 +42,7 @@
 <div class="tabs" role="tablist">
   <button role="tab" class="tab" aria-selected="true" data-tab="events">事件记录</button>
   <button role="tab" class="tab" aria-selected="false" data-tab="products"
-    hx-get="/stock/products" hx-target="#tab-products-body" hx-trigger="click once">当前有货</button>
+    hx-get="/stock/products" hx-target="#tab-products-body" hx-trigger="click once">产品与关注</button>
 </div>
 
 <section id="tab-events" class="tab-panel">
@@ -51,6 +68,12 @@
     <select name="merchant" aria-label="商家">
       <option value="">全部商家</option>
       {{range .Merchants}}<option value="{{.ID}}">{{.Name}}（{{.InStock}}/{{.Products}}）</option>{{end}}
+    </select>
+    <select name="status" aria-label="库存状态">
+      <option value="">全部状态</option>
+      <option value="in_stock">有货</option>
+      <option value="sold_out">售罄</option>
+      <option value="watched">已关注</option>
     </select>
     <input type="search" name="q" placeholder="搜索产品或配置，如 HKG、2C2G" aria-label="搜索">
   </form>

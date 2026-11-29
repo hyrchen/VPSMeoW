@@ -209,33 +209,89 @@ func (s *Server) stockRecent(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "dash-stock", groups)
 }
 
-// stockProducts 展示 StockPing 当前有货产品（实时查询，带短缓存）。
+// productLimit 限制单次渲染行数，全量 2000+ 行时页面会明显变慢。
+const productLimit = 300
+
+// stockProducts 浏览 StockPing 全部产品（含售罄），用于查看库存与关注。
+// 排序：已关注优先，其次有货 / 预订，再按商家与名称。
 func (s *Server) stockProducts(w http.ResponseWriter, r *http.Request) {
-	products, err := s.App.StockPing.InStockProducts(r.Context())
+	products, err := s.App.StockPing.AllProducts(r.Context())
 	if err != nil {
 		s.render(w, "flash", map[string]any{"OK": false, "Msg": err.Error()})
 		return
 	}
 	merchant := r.URL.Query().Get("merchant")
+	status := r.URL.Query().Get("status") // "" | in_stock | sold_out | watched
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	cfg := s.App.Config()
+	watched := map[string]bool{}
+	for _, id := range cfg.Stock.Watch {
+		watched[id] = true
+	}
+
+	found := map[string]bool{}
 	var out []source.Product
 	for _, p := range products {
+		found[p.ID] = true
 		if merchant != "" && p.Merchant != merchant {
 			continue
 		}
-		if q != "" && !strings.Contains(strings.ToLower(p.MerchantName+" "+p.Line+" "+p.Name+" "+p.SpecText), q) {
+		switch status {
+		case "in_stock":
+			if !p.InStock {
+				continue
+			}
+		case "sold_out":
+			if p.InStock {
+				continue
+			}
+		case "watched":
+			if !watched[p.ID] {
+				continue
+			}
+		}
+		if q != "" && !strings.Contains(strings.ToLower(p.MerchantName+" "+p.Line+" "+p.Name+" "+p.SpecText+" "+p.ID), q) {
 			continue
 		}
 		out = append(out, p)
 	}
+	rank := func(p source.Product) int {
+		switch {
+		case watched[p.ID]:
+			return 0
+		case p.InStock:
+			return 1
+		default:
+			return 2
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
+		if ri, rj := rank(out[i]), rank(out[j]); ri != rj {
+			return ri < rj
+		}
 		if out[i].MerchantName != out[j].MerchantName {
 			return out[i].MerchantName < out[j].MerchantName
 		}
 		return out[i].Name < out[j].Name
 	})
-	s.render(w, "stock-products", map[string]any{"Products": out, "Watch": cfg.Stock.Watch, "Total": len(products)})
+
+	// 关注了但上游已不存在的产品（下架或 ID 变更），单独列出以便取消关注。
+	var missing []string
+	if status == "" || status == "watched" {
+		for _, id := range cfg.Stock.Watch {
+			if !found[id] {
+				missing = append(missing, id)
+			}
+		}
+	}
+	matched := len(out)
+	if len(out) > productLimit {
+		out = out[:productLimit]
+	}
+	s.render(w, "stock-products", map[string]any{
+		"Products": out, "Matched": matched, "Total": len(products), "Limit": productLimit,
+		"Watch": cfg.Stock.Watch, "Missing": missing,
+	})
 }
 
 func (s *Server) stockWatch(w http.ResponseWriter, r *http.Request) {

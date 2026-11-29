@@ -144,8 +144,10 @@ func (s *StockPing) Merchants(ctx context.Context) ([]Merchant, error) {
 	return r.Merchants, nil
 }
 
-func (s *StockPing) InStockProducts(ctx context.Context) ([]Product, error) {
-	body, err := s.cachedGet(ctx, "/v1/products?in_stock=1", 20*time.Second)
+// AllProducts 返回全部产品（含售罄），用于浏览与关注。
+// 全量约 2000 条，gzip 后约 70KB（Go 默认请求 gzip）；缓存 30 秒，避免频繁打上游。
+func (s *StockPing) AllProducts(ctx context.Context) ([]Product, error) {
+	body, err := s.cachedGet(ctx, "/v1/products", 30*time.Second)
 	if err != nil {
 		return nil, err
 	}
