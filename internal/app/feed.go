@@ -213,7 +213,7 @@ func FormatItem(f *source.Feed, rec *store.Item, showLink bool) notify.Message {
 		lines = append(lines, s)
 	}
 	if rec.RuleReason != "" && rec.RuleReason != "全部接收" {
-		lines = append(lines, "🎯 "+strings.ReplaceAll(rec.RuleReason, ":", "："))
+		lines = append(lines, "🎯 "+filter.Describe(rec.RuleReason))
 	}
 	if !rec.Published.IsZero() && time.Since(rec.Published) > pushDelayNote {
 		lines = append(lines, "⏳ 延迟推送，发布于 "+rec.Published.In(CST).Format("01-02 15:04"))

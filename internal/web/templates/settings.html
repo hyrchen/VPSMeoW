@@ -31,7 +31,7 @@
     <div class="grid2">
       <label>接口地址<input name="base_url" value="{{.Cfg.AI.BaseURL}}" placeholder="https://api.deepseek.com/v1"></label>
       <label>模型<input name="model" value="{{.Cfg.AI.Model}}" placeholder="deepseek-chat"></label>
-      <label>API Key<input name="api_key" type="password" autocomplete="off" placeholder="{{if .Cfg.AI.APIKey}}已保存，留空不修改{{else}}sk-…{{end}}"></label>
+      <label>API Key<input name="api_key" type="password" autocomplete="off" placeholder="{{if .Cfg.AI.APIKey}}已保存，留空不修改{{else}}sk-…{{end}}"><small>修改接口地址时需要重新填写。</small></label>
       <label>超时（秒）<input name="timeout_sec" type="number" min="5" max="300" value="{{.Cfg.AI.TimeoutSec}}"><small>简报素材较多，建议 60 秒以上。</small></label>
     </div>
     <div class="actions"><button type="submit">保存</button><button type="button" class="secondary" hx-post="/actions/test-ai" hx-target="next .result">测试连接</button><span class="result"></span></div>

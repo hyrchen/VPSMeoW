@@ -11,7 +11,7 @@
     <span class="mid">{{.ID}}</span>
   </a>
   <div class="mbar" role="img" aria-label="有货 {{.InStockNow}} / {{.Products}}"><i style="width: {{ratio .InStockNow .Products}}%"></i></div>
-  <div class="mnums"><span><b class="num">{{.Products}}</b> 套餐</span><span class="{{if gt .InStockNow 0}}up{{else}}muted{{end}}"><b class="num">{{.InStockNow}}</b> 有货</span>{{if .Watched}}<span class="watched">★ <b class="num">{{.Watched}}</b></span>{{end}}</div>
+  <div class="mnums"><span><b class="num">{{.Products}}</b> 套餐</span><span class="{{if gt .InStockNow 0}}up{{else}}muted{{end}}"><b class="num">{{.InStockNow}}</b> 有货</span>{{if .Watched}}<span class="watched" title="单独关注了 {{.Watched}} 个套餐">★ <b class="num">{{.Watched}}</b></span>{{end}}</div>
   <div class="mfoot">
     <span class="muted small" title="StockPing 对该商家的查询间隔{{if .SourceDelayS}}；商家源站自身延迟 {{num .SourceDelayS}} 秒{{end}}">每 {{num .PollIntervalS}} 秒检测{{if .SourceDelayS}} · 源站延迟 {{num .SourceDelayS}}s{{end}}</span>
     {{template "subscribe-btn" (dict "ID" .ID "On" .Subscribed)}}
@@ -19,20 +19,13 @@
 </article>
 {{end}}
 
-{{define "stock-nav"}}
-<nav class="subnav" aria-label="补货">
-  <a href="/stock" {{if eq . "merchants"}}aria-current="page"{{end}}>商家</a>
-  <a href="/stock/watch" {{if eq . "watch"}}aria-current="page"{{end}}>我的关注</a>
-  <a href="/stock/history" {{if eq . "history"}}aria-current="page"{{end}}>补货记录</a>
-</nav>
-{{end}}
+{{define "product-status"}}{{if eq .Status "preorder"}}<span class="ev ev-restock">预订</span>{{else if .InStock}}<span class="ev ev-restock">有货</span>{{if .StockQty}} <span class="muted small">剩 {{deref .StockQty}}</span>{{end}}{{else if eq .Status "sold_out"}}<span class="ev ev-soldout">售罄</span>{{else}}<span class="ev ev-soldout">未知</span>{{end}}{{end}}
 
 {{define "stock"}}{{template "head" .}}
 {{with .Data}}
-{{template "stock-nav" "merchants"}}
 <header class="page-head">
   <div>
-    <h1>商家</h1>
+    <h1>补货</h1>
     <p class="muted">订阅整个商家后，它的全部套餐补货都会推送给你；只想盯几个套餐，就进商家页单独关注。</p>
   </div>
   <div class="page-meta">
@@ -52,6 +45,8 @@
   <h2 class="group-title">已订阅 <span class="muted">{{len .Subscribed}}</span></h2>
   <div class="mgrid">{{range .Subscribed}}{{template "merchant-card" .}}{{end}}</div>
   <h2 class="group-title">全部商家 <span class="muted">{{len .Others}}</span></h2>
+  {{else}}
+  <h2 class="group-title">商家 <span class="muted">{{len .Others}}</span></h2>
   {{end}}
   <div class="mgrid">{{range .Others}}{{template "merchant-card" .}}{{end}}</div>
 {{else}}
@@ -64,29 +59,27 @@
 {{define "product-table"}}
 <div id="product-table" class="table-wrap">
 <table class="striped">
-  <thead><tr><th>产品</th><th>配置</th><th>状态</th><th></th></tr></thead>
+  <thead><tr><th>产品</th><th>配置</th><th>价格</th><th>状态</th><th></th></tr></thead>
   <tbody>
   {{range .Products}}
   <tr>
     <td><a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{with lineLabel .Line}}<div class="muted small">{{.}}</div>{{end}}</td>
     <td class="small">{{.SpecText}}</td>
+    <td class="small nowrap">{{.PriceText}}</td>
     <td class="nowrap">{{template "product-status" .}}</td>
     <td class="nowrap">{{template "watch-btn" (dict "ID" .ID "Watching" (contains $.Watch .ID))}}</td>
   </tr>
-  {{else}}<tr class="empty"><td colspan="4">没有符合条件的产品。</td></tr>{{end}}
+  {{else}}<tr class="empty"><td colspan="5">没有符合条件的产品。</td></tr>{{end}}
   </tbody>
 </table>
 </div>
 {{end}}
 
-{{define "product-status"}}{{if eq .Status "preorder"}}<span class="ev ev-restock">预订</span>{{else if .InStock}}<span class="ev ev-restock">有货</span>{{if .StockQty}} <span class="muted small">剩 {{deref .StockQty}}</span>{{end}}{{else if eq .Status "sold_out"}}<span class="ev ev-soldout">售罄</span>{{else}}<span class="ev ev-soldout">未知</span>{{end}}{{end}}
-
 {{define "merchant"}}{{template "head" .}}
 {{with .Data}}
-{{template "stock-nav" "merchants"}}
 <header class="page-head">
   <div>
-    <p class="crumb"><a href="/stock">商家</a> /</p>
+    <p class="crumb"><a href="/stock">补货</a> /</p>
     <h1>{{.M.Name}} <span class="mid">{{.M.ID}}</span></h1>
     <p class="muted"><b class="num">{{.M.Products}}</b> 个套餐，<b class="num {{if gt .M.InStockNow 0}}up{{end}}">{{.M.InStockNow}}</b> 个有货 · StockPing 每 {{num .M.PollIntervalS}} 秒检测{{if .M.SourceDelayS}}，源站延迟 {{num .M.SourceDelayS}} 秒{{end}}</p>
   </div>
@@ -103,77 +96,5 @@
   <input type="search" name="q" placeholder="搜索套餐或配置，如 HKG、2C2G" value="{{.Q}}" aria-label="搜索">
 </form>
 {{template "product-table" .}}
-{{if .Groups}}
-<h2 class="group-title">最近事件</h2>
-<div class="table-wrap">
-<table class="striped">{{range .Groups}}{{template "stock-group" .}}{{end}}</table>
-</div>
-{{end}}
-{{end}}
-{{template "foot" .}}{{end}}
-
-{{/* 我的关注 */}}
-{{define "watch"}}{{template "head" .}}
-{{with .Data}}
-{{template "stock-nav" "watch"}}
-<header class="page-head">
-  <div>
-    <h1>我的关注</h1>
-    <p class="muted">单独关注的套餐补货时一定推送。状态随事件实时更新。</p>
-  </div>
-</header>
-<div class="table-wrap">
-<table class="striped">
-  <thead><tr><th>商家</th><th>产品</th><th>配置</th><th>状态</th><th></th></tr></thead>
-  <tbody>
-  {{range .Missing}}
-  <tr>
-    <td class="muted">—</td>
-    <td class="muted">{{.}}<div class="small">{{if $.Data.HasCatalog}}目录中已找不到该产品，可能已下架或改了 ID{{else}}目录尚未获取{{end}}</div></td>
-    <td></td>
-    <td class="nowrap"><span class="ev ev-soldout">{{if $.Data.HasCatalog}}已下架{{else}}未知{{end}}</span></td>
-    <td class="nowrap">{{template "watch-btn" (dict "ID" . "Watching" true)}}</td>
-  </tr>
-  {{end}}
-  {{range .Products}}
-  <tr>
-    <td class="nowrap"><a href="/stock/m/{{.Merchant}}">{{.MerchantName}}</a></td>
-    <td><a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{with lineLabel .Line}}<div class="muted small">{{.}}</div>{{end}}</td>
-    <td class="small">{{.SpecText}}</td>
-    <td class="nowrap">{{template "product-status" .}}</td>
-    <td class="nowrap">{{template "watch-btn" (dict "ID" .ID "Watching" true)}}</td>
-  </tr>
-  {{end}}
-  {{if and (not .Products) (not .Missing)}}<tr class="empty"><td colspan="5">还没有关注任何套餐。到<a href="/stock">商家</a>页进入某个商家，点“☆ 关注”。</td></tr>{{end}}
-  </tbody>
-</table>
-</div>
-{{end}}
-{{template "foot" .}}{{end}}
-
-{{/* 补货记录 */}}
-{{define "events"}}{{template "head" .}}
-{{with .Data}}
-{{template "stock-nav" "history"}}
-<header class="page-head">
-  <div>
-    <h1>补货记录</h1>
-    <p class="muted">只记录订阅商家和关注套餐所属商家的事件。同一商家 10 分钟内的变化合为一组。</p>
-  </div>
-</header>
-<form class="toolbar" hx-get="/stock/events" hx-target="#stock-table" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" onsubmit="return false">
-  <select name="merchant" aria-label="商家">
-    <option value="">全部商家</option>
-    {{range .Merchants}}<option value="{{.ID}}" {{if eq $.Data.Query.Merchant .ID}}selected{{end}}>{{.Name}}</option>{{end}}
-  </select>
-  <select name="type" aria-label="事件类型">
-    <option value="">补货与售罄</option>
-    <option value="restock" {{if eq .Query.Type "restock"}}selected{{end}}>只看补货</option>
-    <option value="soldout" {{if eq .Query.Type "soldout"}}selected{{end}}>只看售罄</option>
-  </select>
-  <label class="inline"><input type="checkbox" name="matched" value="1" role="switch" {{if .Query.Matched}}checked{{end}}>只看会推送的</label>
-  <input type="search" name="q" placeholder="搜索产品、产品线、配置" value="{{.Query.Q}}" aria-label="搜索">
-</form>
-{{template "stock-table" .}}
 {{end}}
 {{template "foot" .}}{{end}}

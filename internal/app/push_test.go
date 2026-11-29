@@ -47,6 +47,10 @@ func TestFormatStock(t *testing.T) {
 	if m.Body != "1C1G\n剩余 3 · ★ 关注的套餐" || m.URL != "https://buy/253" {
 		t.Errorf("正文错误: %q", m.Body)
 	}
+	r.Price = "¥120/月"
+	if m := FormatStock(r, false); !strings.HasPrefix(m.Body, "1C1G · ¥120/月\n") {
+		t.Errorf("应在配置后附价格: %q", m.Body)
+	}
 	if strings.Contains(m.Body, "🕒") {
 		t.Error("不应包含时间")
 	}
@@ -77,7 +81,7 @@ func TestFormatItem(t *testing.T) {
 	if m.Title != "出LowEnd" || m.Category != "NodeSeek" || m.URL != "https://ns/1" {
 		t.Errorf("基本字段错误: %+v", m)
 	}
-	if m.Body != "交易 · @Junho\n续费21.5元一年\n🎯 关键词：出" {
+	if m.Body != "交易 · @Junho\n续费21.5元一年\n🎯 出（关键词）" {
 		t.Errorf("正文错误: %q", m.Body)
 	}
 	rec.Published = time.Now().Add(-time.Hour)

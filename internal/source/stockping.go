@@ -34,9 +34,26 @@ type Product struct {
 	StockQty     *int64 `json:"stock_qty"`
 	Spec         Spec   `json:"spec"`
 	SpecText     string `json:"spec_text"`
+	Price        *Price `json:"price"`
 	URL          string `json:"url"`
 	LastChange   string `json:"last_change"`
 	LastChecked  string `json:"last_checked"`
+}
+
+// Price 为 StockPing 提供的价格；Text 为已格式化的展示文本（如 "¥120/月"）。
+type Price struct {
+	Amount   *float64 `json:"amount"`
+	Currency string   `json:"currency"`
+	Cycle    string   `json:"cycle"`
+	Text     string   `json:"text"`
+}
+
+// PriceText 返回价格展示文本，未提供价格时为空。
+func (p Product) PriceText() string {
+	if p.Price == nil {
+		return ""
+	}
+	return strings.TrimSpace(p.Price.Text)
 }
 
 // StockEvent 中的 product 是“当前快照”而非事件发生时的状态，
@@ -81,15 +98,19 @@ func NewStockPing(c *http.Client) *StockPing {
 	return &StockPing{Base: StockPingBase, Client: c}
 }
 
+// EventsLimit 为单次请求返回的事件数上限；返回数达到上限时可能还有后续事件。
+const EventsLimit = 500
+
 // Events 拉取 since 之后的事件；since<0 表示只取最新一条（用于建立基线），wait>0 为长轮询秒数。
-// merchants 非空时只返回这些商家的事件；返回的 next 仍是全局序号，可直接作为下一次的 since。
+// merchants 非空时只返回这些商家的事件。返回的 next 可直接作为下一次的 since，但带商家过滤时
+// 它只前进到最后一条匹配的事件（没有匹配时等于 since），不代表全局最新序号（2026-11 实测）。
 func (s *StockPing) Events(ctx context.Context, since int64, wait int, merchants []string) (*EventsResp, error) {
 	q := url.Values{}
 	if since < 0 {
 		q.Set("limit", "1")
 	} else {
 		q.Set("since", strconv.FormatInt(since, 10))
-		q.Set("limit", "500")
+		q.Set("limit", strconv.Itoa(EventsLimit))
 	}
 	if wait > 0 {
 		q.Set("wait", strconv.Itoa(wait))

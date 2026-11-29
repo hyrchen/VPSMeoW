@@ -105,7 +105,26 @@ func (s *Store) ItemsBetween(ctx context.Context, from, to time.Time) ([]*Item, 
 		StatusMatched, from.Unix(), to.Unix())
 }
 
-// StockBetween 返回 (from, to] 内的库存事件（按 seq 正序）。
+// StockBetween 返回 (from, to] 内写入本地的库存事件（按 seq 正序）。
+// 按写入时间而非事件时间取，断线续传补拉到的旧事件也会进入下一次汇总。
 func (s *Store) StockBetween(ctx context.Context, from, to time.Time) ([]*StockEvent, error) {
-	return s.queryStock(ctx, `SELECT `+stockCols+` FROM stock_events WHERE ts > ? AND ts <= ? ORDER BY seq`, from.Unix(), to.Unix())
+	return s.queryStock(ctx, `SELECT `+stockCols+` FROM stock_events WHERE received > ? AND received <= ? ORDER BY seq`, from.Unix(), to.Unix())
+}
+
+// PendingDigests 返回待重试推送的汇总，按 id 正序。
+func (s *Store) PendingDigests(ctx context.Context) ([]*Digest, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+digestCols+` FROM digests WHERE push_status = ? ORDER BY id`, PushPending)
+	if err != nil {
+		return nil, fmt.Errorf("查询待推送汇总失败: %w", err)
+	}
+	defer rows.Close()
+	var out []*Digest
+	for rows.Next() {
+		d, err := scanDigest(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }

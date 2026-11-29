@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -28,56 +29,37 @@ func (s *Server) dayStart() time.Time {
 }
 
 // ---- 总览 ----
+//
+// 总览集中显示今日数据、各来源运行状态和简报；运行日志只输出到标准错误（docker logs）。
 
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	counts, err := s.App.Store.TodayCounts(ctx, s.dayStart())
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	items, err := s.App.Store.ListItems(ctx, store.ItemQuery{View: "matched", Limit: 15})
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	stock, err := s.recentStock(ctx)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	digest, err := s.App.Store.LatestDigest(ctx)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	cfg := s.App.Config()
-	s.render(w, "dashboard", page{Title: "总览", Active: "dashboard", Data: map[string]any{
-		"Counts": counts, "Items": items, "Stock": stock, "Statuses": s.App.Statuses(),
-		"Digest": digest, "NextDigest": s.App.NextDigest(), "Cfg": cfg, "NeedSetup": cfg.Meow.Nickname == "",
-	}})
-}
-
-// ---- 汇总 ----
-
-func (s *Server) digestsPage(w http.ResponseWriter, r *http.Request) {
 	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
-	list, err := s.App.Store.ListDigests(r.Context(), before, 20)
+	list, err := s.App.Store.ListDigests(ctx, before, digestPageSize)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	var next int64
-	if len(list) == 20 {
+	if len(list) == digestPageSize {
 		next = list[len(list)-1].ID
 	}
-	data := map[string]any{"Digests": list, "Next": next, "Cfg": s.App.Config(), "NextDigest": s.App.NextDigest()}
-	if before > 0 {
+	cfg := s.App.Config()
+	data := map[string]any{"Digests": list, "Next": next, "Cfg": cfg, "NextDigest": s.App.NextDigest()}
+	if before > 0 { // 简报“加载更多”
 		s.render(w, "digest-rows", data)
 		return
 	}
-	s.render(w, "digests", page{Title: "简报", Active: "digests", Data: data})
+	counts, err := s.App.Store.TodayCounts(ctx, s.dayStart())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	data["Counts"], data["Statuses"], data["NeedSetup"] = counts, s.App.Statuses(), cfg.Meow.Nickname == ""
+	s.render(w, "dashboard", page{Title: "总览", Active: "dashboard", Data: data})
 }
+
+const digestPageSize = 10
 
 // digestNow 立即生成一次汇总。
 func (s *Server) digestNow(w http.ResponseWriter, r *http.Request) {
@@ -166,9 +148,9 @@ func (s *Server) itemRow(w http.ResponseWriter, r *http.Request) {
 
 // ---- 库存（补货监控） ----
 //
-// 页面数据全部来自本地目录（低频刷新）和本地事件库，打开页面不会请求 StockPing。
+// 页面数据全部来自本地目录（低频刷新），打开页面不会请求 StockPing。
 
-// stockPage 商家卡片墙。
+// stockPage 补货页：商家卡片墙。
 func (s *Server) stockPage(w http.ResponseWriter, r *http.Request) {
 	cat := s.App.CatalogSnapshot()
 	views := s.App.MerchantViews()
@@ -182,8 +164,7 @@ func (s *Server) stockPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data := map[string]any{
-		"Subscribed": subscribed, "Others": others, "Cfg": cfg,
-		"WatchCount": len(cfg.Stock.Watch), "Listening": cfg.Stock.EventMerchants(),
+		"Subscribed": subscribed, "Others": others, "Cfg": cfg, "Listening": cfg.Stock.EventMerchants(),
 	}
 	if cat != nil {
 		data["FetchedAt"] = cat.FetchedAt
@@ -198,14 +179,17 @@ func (s *Server) stockSubscribe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "缺少商家 ID", http.StatusBadRequest)
 		return
 	}
-	cfg := s.App.Config().Clone()
-	on := !slices.Contains(cfg.Stock.Subscribed, id)
-	if on {
-		cfg.Stock.Subscribed = append(cfg.Stock.Subscribed, id)
-	} else {
-		cfg.Stock.Subscribed = slices.DeleteFunc(cfg.Stock.Subscribed, func(x string) bool { return x == id })
-	}
-	if err := s.App.SaveConfig(r.Context(), cfg); err != nil {
+	var on bool
+	_, err := s.App.UpdateConfig(r.Context(), func(cfg *config.Config) error {
+		on = !slices.Contains(cfg.Stock.Subscribed, id)
+		if on {
+			cfg.Stock.Subscribed = append(cfg.Stock.Subscribed, id)
+		} else {
+			cfg.Stock.Subscribed = slices.DeleteFunc(cfg.Stock.Subscribed, func(x string) bool { return x == id })
+		}
+		return nil
+	})
+	if err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -294,38 +278,15 @@ func (s *Server) merchantPage(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	products := productFilter(s.App.Products(id), q.Get("status"), q.Get("q"), s.watchedSet())
-	events, err := s.App.Store.ListStockEvents(r.Context(), store.StockQuery{Merchant: id, Limit: 30})
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
 	data := map[string]any{
 		"M": view, "Products": products, "Status": q.Get("status"), "Q": q.Get("q"),
-		"Groups": store.GroupStock(events, groupWindow), "Watch": s.App.Config().Stock.Watch,
+		"Watch": s.App.Config().Stock.Watch,
 	}
 	if r.Header.Get("HX-Request") == "true" && r.URL.Query().Has("status") {
 		s.render(w, "product-table", data)
 		return
 	}
 	s.render(w, "merchant", page{Title: view.Name, Active: "stock", Data: data})
-}
-
-// watchPage 我的关注：所有单独关注的产品与当前状态。
-func (s *Server) watchPage(w http.ResponseWriter, r *http.Request) {
-	cfg := s.App.Config()
-	var products []source.Product
-	var missing []string
-	for _, id := range cfg.Stock.Watch {
-		if p, ok := s.App.Product(id); ok {
-			products = append(products, p)
-		} else {
-			missing = append(missing, id)
-		}
-	}
-	products = productFilter(products, "", "", s.watchedSet())
-	s.render(w, "watch", page{Title: "我的关注", Active: "stock", Data: map[string]any{
-		"Products": products, "Missing": missing, "HasCatalog": s.App.CatalogSnapshot() != nil,
-	}})
 }
 
 // stockWatch 关注 / 取消关注单个产品。
@@ -335,14 +296,17 @@ func (s *Server) stockWatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "缺少产品 ID", http.StatusBadRequest)
 		return
 	}
-	cfg := s.App.Config().Clone()
-	watching := slices.Contains(cfg.Stock.Watch, id)
-	if watching {
-		cfg.Stock.Watch = slices.DeleteFunc(cfg.Stock.Watch, func(x string) bool { return x == id })
-	} else {
-		cfg.Stock.Watch = append(cfg.Stock.Watch, id)
-	}
-	if err := s.App.SaveConfig(r.Context(), cfg); err != nil {
+	var watching bool
+	_, err := s.App.UpdateConfig(r.Context(), func(cfg *config.Config) error {
+		watching = slices.Contains(cfg.Stock.Watch, id)
+		if watching {
+			cfg.Stock.Watch = slices.DeleteFunc(cfg.Stock.Watch, func(x string) bool { return x == id })
+		} else {
+			cfg.Stock.Watch = append(cfg.Stock.Watch, id)
+		}
+		return nil
+	})
+	if err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -357,85 +321,6 @@ func (s *Server) stockRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("HX-Refresh", "true")
 	s.flash(w, true, "已刷新")
-}
-
-// ---- 补货记录 ----
-
-// groupWindow：同一商家相邻事件间隔不超过该值时折叠为一组。
-const groupWindow = 10 * time.Minute
-
-// stockPageSize 按事件条数分页；一组恰好跨页时会拆成两段，影响很小。
-const stockPageSize = 150
-
-func stockData(events []*store.StockEvent, q store.StockQuery) map[string]any {
-	return map[string]any{"Groups": store.GroupStock(events, groupWindow), "Query": q, "Next": nextSeq(events, q.Limit)}
-}
-
-func parseStockQuery(r *http.Request) store.StockQuery {
-	q := r.URL.Query()
-	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
-	return store.StockQuery{
-		Merchant: q.Get("merchant"), Type: q.Get("type"), Matched: q.Get("matched") == "1",
-		Q: strings.TrimSpace(q.Get("q")), Before: before, Limit: stockPageSize,
-	}
-}
-
-func nextSeq(events []*store.StockEvent, limit int) int64 {
-	if len(events) == limit {
-		return events[len(events)-1].Seq
-	}
-	return 0
-}
-
-// eventsPage 补货记录：订阅与关注范围内收到的全部事件。
-func (s *Server) eventsPage(w http.ResponseWriter, r *http.Request) {
-	q := parseStockQuery(r)
-	events, err := s.App.Store.ListStockEvents(r.Context(), q)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	data := stockData(events, q)
-	data["Merchants"] = s.App.MerchantViews()
-	s.render(w, "events", page{Title: "补货记录", Active: "stock", Data: data})
-}
-
-func (s *Server) stockEvents(w http.ResponseWriter, r *http.Request) {
-	q := parseStockQuery(r)
-	events, err := s.App.Store.ListStockEvents(r.Context(), q)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	data := stockData(events, q)
-	if q.Before > 0 {
-		s.render(w, "stock-rows", data)
-		return
-	}
-	// 筛选时同步地址栏（实时刷新请求带 refresh=1，不改地址）。
-	if r.URL.Query().Get("refresh") == "" {
-		w.Header().Set("HX-Replace-Url", "/stock/history?"+r.URL.RawQuery)
-	}
-	s.render(w, "stock-table", data)
-}
-
-// recentStock 为总览取最近命中的补货并折叠，最多 8 组。
-func (s *Server) recentStock(ctx context.Context) ([]*store.StockGroup, error) {
-	events, err := s.App.Store.ListStockEvents(ctx, store.StockQuery{Type: "restock", Matched: true, Limit: 200})
-	if err != nil {
-		return nil, err
-	}
-	groups := store.GroupStock(events, groupWindow)
-	return groups[:min(len(groups), 8)], nil
-}
-
-func (s *Server) stockRecent(w http.ResponseWriter, r *http.Request) {
-	groups, err := s.recentStock(r.Context())
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	s.render(w, "dash-stock", groups)
 }
 
 // ---- 设置 ----
@@ -491,12 +376,37 @@ func parseInt(r *http.Request, name string) (int, error) {
 
 func checked(r *http.Request, name string) bool { return r.FormValue(name) == "on" }
 
+// errUnknownSection 表示设置分区不存在，返回 404。
+var errUnknownSection = errors.New("未知的设置分区")
+
 func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.flash(w, false, err.Error())
 		return
 	}
-	cfg := s.App.Config().Clone()
+	section := r.PathValue("section")
+	// 在锁内基于最新配置应用表单，避免与订阅、关注等并发修改互相覆盖。
+	_, err := s.App.UpdateConfig(r.Context(), func(cfg *config.Config) error { return applySettings(cfg, section, r) })
+	if errors.Is(err, errUnknownSection) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	s.App.Log("info", "web", "已保存设置："+section)
+	if section == "digest" {
+		if next := s.App.NextDigest(); !next.IsZero() {
+			s.flash(w, true, "已保存，下次生成 "+next.In(app.CST).Format("01-02 15:04"))
+			return
+		}
+	}
+	s.flash(w, true, "已保存")
+}
+
+// applySettings 把某个设置分区的表单写入 cfg，返回第一个表单错误。
+func applySettings(cfg *config.Config, section string, r *http.Request) error {
 	var errs []error
 	pf := func(name string) float64 {
 		v, err := parseFloat(r, name)
@@ -507,7 +417,6 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 	}
 	pi := func(name string) int { return int(pf(name)) }
 
-	section := r.PathValue("section")
 	switch section {
 	case "general":
 		cfg.Meow.Nickname = strings.TrimSpace(r.FormValue("nickname"))
@@ -517,8 +426,15 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		cfg.Meow.HealthHours = pi("health_hours")
 	case "ai":
 		cfg.AI.Enabled = checked(r, "enabled")
-		cfg.AI.BaseURL = strings.TrimSpace(r.FormValue("base_url"))
-		if key := strings.TrimSpace(r.FormValue("api_key")); key != "" {
+		baseURL := strings.TrimRight(strings.TrimSpace(r.FormValue("base_url")), "/")
+		key := strings.TrimSpace(r.FormValue("api_key"))
+		// 已保存的 Key 只发往保存时的接口地址：改地址必须重新填写 Key，
+		// 防止把地址改成他人服务器后点“测试 AI”把旧 Key 发过去。
+		if key == "" && cfg.AI.APIKey != "" && baseURL != strings.TrimRight(cfg.AI.BaseURL, "/") {
+			errs = append(errs, fmt.Errorf("修改接口地址后需要重新填写 API Key"))
+		}
+		cfg.AI.BaseURL = baseURL
+		if key != "" {
 			cfg.AI.APIKey = key // 留空表示不修改
 		}
 		cfg.AI.Model = strings.TrimSpace(r.FormValue("model"))
@@ -553,8 +469,7 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		st.StaleMin = pi("stale_min")
 	default:
 		if !slices.Contains(config.FeedIDs, section) {
-			http.NotFound(w, r)
-			return
+			return errUnknownSection
 		}
 		f := cfg.Feeds[section]
 		f.Enabled = checked(r, "enabled")
@@ -590,21 +505,9 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		cfg.Feeds[section] = f
 	}
 	if len(errs) > 0 {
-		s.flash(w, false, errs[0].Error())
-		return
+		return errs[0]
 	}
-	if err := s.App.SaveConfig(r.Context(), cfg); err != nil {
-		s.flash(w, false, err.Error())
-		return
-	}
-	s.App.Log("info", "web", "已保存设置："+section)
-	if section == "digest" {
-		if next := s.App.NextDigest(); !next.IsZero() {
-			s.flash(w, true, "已保存，下次生成 "+next.In(app.CST).Format("01-02 15:04"))
-			return
-		}
-	}
-	s.flash(w, true, "已保存")
+	return nil
 }
 
 func (s *Server) testPush(w http.ResponseWriter, r *http.Request) {
@@ -632,19 +535,6 @@ func (s *Server) testAI(w http.ResponseWriter, r *http.Request) {
 func (s *Server) runNow(w http.ResponseWriter, r *http.Request) {
 	s.App.Wake(r.PathValue("id"))
 	s.flash(w, true, "已触发")
-}
-
-// ---- 状态 ----
-
-func (s *Server) statusPage(w http.ResponseWriter, r *http.Request) {
-	logs, err := s.App.Store.RecentLogs(r.Context(), 200)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	s.render(w, "status", page{Title: "运行状态", Active: "status", Data: map[string]any{
-		"Statuses": s.App.Statuses(), "Logs": logs, "Cfg": s.App.Config(),
-	}})
 }
 
 // ---- SSE ----

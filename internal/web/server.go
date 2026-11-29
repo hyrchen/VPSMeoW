@@ -13,11 +13,13 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/hyrchen/VPSMeoW/internal/app"
+	"github.com/hyrchen/VPSMeoW/internal/filter"
 	"github.com/hyrchen/VPSMeoW/internal/source"
 	"github.com/hyrchen/VPSMeoW/internal/store"
 )
@@ -38,6 +40,12 @@ const (
 type Server struct {
 	App  *app.App
 	tmpl *template.Template
+	// setupToken 为初始化管理员账号所需的一次性令牌，启动时随机生成并只打印到日志，
+	// 防止公网部署后第一个访问 /setup 的陌生人抢先创建账号。
+	setupToken string
+	limiter    *loginLimiter
+	// hashSem 限制同时进行的 PBKDF2 计算，避免并发登录请求打满 CPU。
+	hashSem chan struct{}
 }
 
 // assetVersion 为内嵌静态文件内容的短哈希，拼到资源 URL 上。
@@ -60,7 +68,20 @@ func New(a *app.App) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("模板解析失败: %w", err)
 	}
-	return &Server{App: a, tmpl: tmpl}, nil
+	s := &Server{App: a, tmpl: tmpl, limiter: newLoginLimiter(), hashSem: make(chan struct{}, 2)}
+	b := make([]byte, 12)
+	rand.Read(b)
+	s.setupToken = hex.EncodeToString(b)
+	if a != nil {
+		cred, err := s.loadCredential(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		if cred == nil {
+			slog.Warn("尚未创建管理员账号，初始化页需要以下令牌（每次启动重新生成）", "setup_token", s.setupToken)
+		}
+	}
+	return s, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -81,10 +102,6 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /items/{id}", auth(s.itemRow))
 	mux.Handle("GET /stock", auth(s.stockPage))
 	mux.Handle("GET /stock/m/{id}", auth(s.merchantPage))
-	mux.Handle("GET /stock/watch", auth(s.watchPage))
-	mux.Handle("GET /stock/history", auth(s.eventsPage))
-	mux.Handle("GET /stock/events", auth(s.stockEvents))
-	mux.Handle("GET /stock/recent", auth(s.stockRecent))
 	mux.Handle("POST /stock/watch", auth(s.stockWatch))
 	mux.Handle("POST /stock/subscribe", auth(s.stockSubscribe))
 	mux.Handle("POST /stock/refresh", auth(s.stockRefresh))
@@ -94,10 +111,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /actions/test-ai", auth(s.testAI))
 	mux.Handle("POST /actions/run/{id}", auth(s.runNow))
 	mux.Handle("POST /actions/password", auth(s.changePassword))
-	mux.Handle("GET /digests", auth(s.digestsPage))
 	mux.Handle("POST /digests/now", auth(s.digestNow))
-	mux.Handle("GET /status", auth(s.statusPage))
 	mux.Handle("GET /events", auth(s.sse))
+	// 已合并的旧页面：简报与运行状态并入总览，我的关注与补货记录并入或移出补货页。保留跳转以免旧书签 404。
+	for from, to := range map[string]string{"/digests": "/", "/status": "/", "/stock/watch": "/stock", "/stock/history": "/stock"} {
+		mux.Handle("GET "+from, http.RedirectHandler(to, http.StatusMovedPermanently))
+	}
 	return securityHeaders(mux)
 }
 
@@ -157,6 +176,25 @@ func hashPassword(password string, salt []byte) []byte {
 		panic(err) // 参数固定，出错即程序缺陷
 	}
 	return key
+}
+
+// hashLimited 在并发上限内计算口令哈希；排队超过 5 秒或请求取消时返回 false。
+func (s *Server) hashLimited(ctx context.Context, password string, salt []byte) ([]byte, bool) {
+	t := time.NewTimer(5 * time.Second)
+	defer t.Stop()
+	select {
+	case s.hashSem <- struct{}{}:
+	case <-t.C:
+		return nil, false
+	case <-ctx.Done():
+		return nil, false
+	}
+	defer func() { <-s.hashSem }()
+	return hashPassword(password, salt), true
+}
+
+func waitMsg(d time.Duration) string {
+	return fmt.Sprintf("失败次数过多，请 %d 分钟后再试", int(d.Minutes())+1)
 }
 
 func (s *Server) saveCredential(ctx context.Context, user, password string) error {
@@ -227,7 +265,7 @@ func (s *Server) setupPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	s.render(w, "auth", map[string]any{"Setup": true})
+	s.render(w, "auth", map[string]any{"Setup": true, "Token": r.URL.Query().Get("token")})
 }
 
 func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
@@ -242,8 +280,22 @@ func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	user := strings.TrimSpace(r.FormValue("username"))
 	pass := r.FormValue("password")
+	ip := clientIP(r)
+	if wait := s.limiter.blocked(ip); wait > 0 {
+		w.WriteHeader(http.StatusTooManyRequests)
+		s.render(w, "auth", map[string]any{"Setup": true, "Username": user, "Error": waitMsg(wait)})
+		return
+	}
+	token := strings.TrimSpace(r.FormValue("token"))
+	if subtle.ConstantTimeCompare([]byte(token), []byte(s.setupToken)) != 1 {
+		s.limiter.fail(ip)
+		w.WriteHeader(http.StatusForbidden)
+		s.render(w, "auth", map[string]any{"Setup": true, "Username": user, "Error": "初始化令牌错误，请查看容器日志（docker logs vpsmeow）中的 setup_token"})
+		return
+	}
+	s.limiter.success(ip)
 	if user == "" || pass == "" || strings.Contains(user, ":") {
-		s.render(w, "auth", map[string]any{"Setup": true, "Error": "用户名和密码不能为空，用户名不能包含冒号"})
+		s.render(w, "auth", map[string]any{"Setup": true, "Token": token, "Error": "用户名和密码不能为空，用户名不能包含冒号"})
 		return
 	}
 	if err := s.saveCredential(r.Context(), user, pass); err != nil {
@@ -281,13 +333,26 @@ func (s *Server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := strings.TrimSpace(r.FormValue("username"))
-	hash := hashPassword(r.FormValue("password"), cred.Salt)
+	ip := clientIP(r)
+	if wait := s.limiter.blocked(ip); wait > 0 {
+		w.WriteHeader(http.StatusTooManyRequests)
+		s.render(w, "auth", map[string]any{"Error": waitMsg(wait), "Username": user})
+		return
+	}
+	hash, ok := s.hashLimited(r.Context(), r.FormValue("password"), cred.Salt)
+	if !ok {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		s.render(w, "auth", map[string]any{"Error": "登录请求过多，请稍后再试", "Username": user})
+		return
+	}
 	if subtle.ConstantTimeCompare([]byte(user), []byte(cred.User)) != 1 || subtle.ConstantTimeCompare(hash, cred.Hash) != 1 {
-		time.Sleep(500 * time.Millisecond) // 简单拖慢暴力尝试
+		s.limiter.fail(ip)
+		s.App.Log("warn", "web", "登录失败，来源 "+ip)
 		w.WriteHeader(http.StatusUnauthorized)
 		s.render(w, "auth", map[string]any{"Error": "用户名或密码错误", "Username": user})
 		return
 	}
+	s.limiter.success(ip)
 	if err := s.startSession(w, r); err != nil {
 		s.fail(w, err)
 		return
@@ -357,7 +422,13 @@ var funcs = template.FuncMap{
 		}
 		return t.In(app.CST).Format("2006-01-02 15:04:05")
 	},
-	"hm":    func(t time.Time) string { return t.In(app.CST).Format("15:04") },
+	"hm": func(t time.Time) string { return t.In(app.CST).Format("15:04") },
+	// sameDay 判断 t 是否为今天（北京时间）。
+	"sameDay": func(t time.Time) bool {
+		return t.In(app.CST).Format("2006-01-02") == time.Now().In(app.CST).Format("2006-01-02")
+	},
+	// why 把命中原因转成“家+人（组合词）”这种读法。
+	"why":   filter.Describe,
 	"asset": func(name string) string { return "/static/" + name + "?v=" + assetVersion },
 	// dur 把有货持续秒数格式化为“38 分”“2 小时 5 分”这类短文本。
 	"dur": func(p *int64) string {

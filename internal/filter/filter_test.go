@@ -39,6 +39,22 @@ func TestMatchItem(t *testing.T) {
 	}
 }
 
+func TestDescribe(t *testing.T) {
+	cases := map[string]string{
+		"组合词:家+人": "家+人（组合词）",
+		"关键词:补货,库存 | 组合词:香港+年付": "补货、库存（关键词）；香港+年付（组合词）",
+		`正则:\d{1,3},\d`: `\d{1,3},\d（正则）`,
+		"屏蔽词:CN2":       "CN2（屏蔽词）",
+		"版块过滤":          "版块过滤",
+		"":              "",
+	}
+	for in, want := range cases {
+		if got := Describe(in); got != want {
+			t.Errorf("Describe(%q) = %q，期望 %q", in, got, want)
+		}
+	}
+}
+
 func TestMatchStock(t *testing.T) {
 	ev := source.StockEvent{Type: "restock", ID: "dmit:1", Merchant: "dmit", Product: source.Product{ID: "dmit:1", Merchant: "dmit"}}
 	soldout := ev

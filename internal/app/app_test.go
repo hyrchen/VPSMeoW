@@ -201,21 +201,23 @@ func TestGenerateDigest(t *testing.T) {
 	a.Store.InsertItem(ctx, &store.Item{Source: config.NodeSeek, GUID: "g2", Title: "闲聊", Link: "https://x/2",
 		Published: now, Fetched: now, Status: store.StatusFiltered, AIStatus: store.AISkipped, PushStatus: store.PushNone})
 	sec := int64(90)
-	a.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 1, Type: "restock", TS: now, ProductID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", PushStatus: store.PushNone})
-	a.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 2, Type: "soldout", TS: now, ProductID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", InStockSec: &sec, PushStatus: store.PushNone})
+	a.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 1, Type: "restock", TS: now, Received: now, ProductID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", Price: "$39.9/年", PushStatus: store.PushNone})
+	a.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 2, Type: "soldout", TS: now, Received: now, ProductID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", Price: "$39.9/年", InStockSec: &sec, PushStatus: store.PushNone})
+	// 断线续传补拉到的旧事件：发生在上次汇总之前，但写入在之后，也应进入本次汇总。
+	a.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 3, Type: "restock", TS: now.Add(-time.Hour), Received: now, ProductID: "dmit:9", Merchant: "dmit", MerchantName: "DMIT", Name: "Late.Pro", PushStatus: store.PushNone})
 
 	d, err := a.GenerateDigest(ctx, "manual")
 	if err != nil || d == nil {
 		t.Fatalf("生成失败: %v", err)
 	}
-	if prompt != "我的提示词" || d.Content != "今日简报正文" || d.ItemCount != 1 || d.StockCount != 2 {
+	if prompt != "我的提示词" || d.Content != "今日简报正文" || d.ItemCount != 1 || d.StockCount != 3 {
 		t.Errorf("汇总结果错误: prompt=%q %+v", prompt, d)
 	}
 	if !strings.Contains(material, "DMIT 黑五") || strings.Contains(material, "闲聊") {
 		t.Errorf("素材应只含命中内容:\n%s", material)
 	}
-	if !strings.Contains(material, "LAX.Pro") || !strings.Contains(material, "补货 1 次，已售罄") {
-		t.Errorf("补货事件应按产品归并:\n%s", material)
+	if !strings.Contains(material, "LAX.Pro $39.9/年") || !strings.Contains(material, "补货 1 次，已售罄") || !strings.Contains(material, "Late.Pro") {
+		t.Errorf("补货事件应按产品归并并带价格、包含迟到事件:\n%s", material)
 	}
 	if got := m.sent(); len(got) != 1 || !strings.Contains(got[0], "VPS 简报") {
 		t.Errorf("应推送汇总: %v", got)
@@ -272,9 +274,10 @@ func TestPollStock(t *testing.T) {
 	now := time.Now()
 	var resp source.EventsResp
 	var requested []string
+	latest := int64(100)
 	srv := stockStub(t, &requested, func(since string) source.EventsResp {
 		if since == "latest" {
-			return source.EventsResp{Next: 100}
+			return source.EventsResp{Next: latest}
 		}
 		return resp
 	})
@@ -312,21 +315,45 @@ func TestPollStock(t *testing.T) {
 		t.Error("事件应修正目录中的库存状态")
 	}
 
-	// 订阅范围变化：重建基线，不回放旧事件。
+	// 订阅范围变化（dmit → bwh，vmiss 保留）：保留商家在旧游标之后的事件要取完并推送，
+	// 新商家不回放历史，游标跳到全局最新。
 	cfg = a.Config().Clone()
 	cfg.Stock.Subscribed = []string{"bwh"}
 	a.SaveConfig(ctx, cfg)
+	latest = 200
+	late := ev(150, "restock", "vmiss:7", now)
+	late.Merchant, late.Product.Merchant, late.Product.MerchantName = "vmiss", "vmiss", "VMISS"
+	resp = source.EventsResp{Next: 150, Events: []source.StockEvent{late}}
+	requested = nil
 	if err := a.PollStock(ctx, 0); err != nil {
 		t.Fatal(err)
+	}
+	if len(requested) != 1 || requested[0] != "vmiss" {
+		t.Fatalf("切换时应只为保留的商家补取事件，得到 %v", requested)
+	}
+	if got := m.sent(); len(got) != 3 || !strings.Contains(got[2], "vmiss:7") {
+		t.Fatalf("保留商家在切换期间的补货应推送，得到 %v", got)
 	}
 	if c, _, _ := a.Store.Get(ctx, stockScopeKey); c != "bwh,vmiss" {
 		t.Fatalf("监听范围 = %s", c)
 	}
-	if c, _, _ := a.Store.Get(ctx, stockCursorKey); c != "100" {
-		t.Fatalf("范围变化后应重建基线，游标 = %s", c)
+	if c, _, _ := a.Store.Get(ctx, stockCursorKey); c != "200" {
+		t.Fatalf("范围变化后游标应为全局最新，游标 = %s", c)
+	}
+	// 切换后正常轮询使用新范围；上面的事件再次返回时按 seq 去重，不重复推送。
+	resp = source.EventsResp{Next: 200, Events: []source.StockEvent{late}}
+	if err := a.PollStock(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if last := requested[len(requested)-1]; last != "bwh,vmiss" {
+		t.Fatalf("应用新范围请求事件，得到 %s", last)
+	}
+	if got := m.sent(); len(got) != 3 {
+		t.Fatalf("重复事件不应再次推送，得到 %v", got)
 	}
 
 	// seq 回退：重新建立基线。
+	latest = 100
 	a.Store.Set(ctx, stockCursorKey, "105")
 	resp = source.EventsResp{Next: 3}
 	if err := a.PollStock(ctx, 0); err != nil {

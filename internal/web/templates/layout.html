@@ -16,14 +16,11 @@
     <a class="brand" href="/"><img src="{{asset "favicon.svg"}}" alt="" width="22" height="22">VPSMeoW</a>
     <ul class="nav-links">
       <li><a href="/" {{if eq .Active "dashboard"}}aria-current="page"{{end}}>总览</a></li>
-      <li><a href="/digests" {{if eq .Active "digests"}}aria-current="page"{{end}}>简报</a></li>
       <li><a href="/items" {{if eq .Active "items"}}aria-current="page"{{end}}>信息流</a></li>
       <li><a href="/stock" {{if eq .Active "stock"}}aria-current="page"{{end}}>补货</a></li>
       <li><a href="/settings" {{if eq .Active "settings"}}aria-current="page"{{end}}>设置</a></li>
-      <li><a href="/status" {{if eq .Active "status"}}aria-current="page"{{end}}>运行状态</a></li>
     </ul>
     <div class="nav-right">
-      <span id="live-dot" class="live-dot" data-state="off" title="实时连接状态"><i></i>实时</span>
       <button class="link" hx-post="/logout">退出</button>
     </div>
   </nav>
@@ -54,6 +51,7 @@
   <div class="auth-brand"><img src="{{asset "favicon.svg"}}" alt="" width="40" height="40"><h1>VPSMeoW</h1></div>
   <p class="muted">{{if .Setup}}首次使用，设置管理员账号。之后所有配置都在页面里完成。{{else}}补货、商家公告与博主文章的个人看板{{end}}</p>
   <form method="post" action="{{if .Setup}}/setup{{else}}/login{{end}}">
+    {{if .Setup}}<label>初始化令牌<input name="token" autocomplete="off" required value="{{.Token}}" spellcheck="false"><small>启动时打印在日志里：<code>docker logs vpsmeow 2>&1 | grep setup_token</code></small></label>{{end}}
     <label>用户名<input name="username" autocomplete="username" required value="{{.Username}}" autofocus></label>
     <label>密码<input name="password" type="password" autocomplete="{{if .Setup}}new-password{{else}}current-password{{end}}" required></label>
     {{if .Error}}<p class="flash err" role="alert">{{.Error}}</p>{{end}}

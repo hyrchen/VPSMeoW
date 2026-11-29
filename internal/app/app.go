@@ -46,7 +46,9 @@ type App struct {
 	StockPing *source.StockPing
 	Hub       *Hub
 
-	mu      sync.RWMutex
+	mu sync.RWMutex
+	// saveMu 串行化配置的“读取—修改—保存”，避免并发请求互相覆盖（如连点两个商家的订阅）。
+	saveMu  sync.Mutex
 	cfg     *config.Config
 	status  map[string]*SourceStatus
 	wake    map[string]chan struct{}
@@ -100,9 +102,32 @@ func sameJSON(x, y any) bool {
 	return string(bx) == string(by)
 }
 
-// SaveConfig 校验、持久化并热更新配置。
-// 只唤醒配置确实变化的任务，避免每次点“关注”都触发所有来源立刻请求上游。
+// SaveConfig 用 c 整体替换当前配置。c 必须基于最新配置修改，否则会覆盖并发的修改；
+// 页面请求应使用 UpdateConfig。
 func (a *App) SaveConfig(ctx context.Context, c *config.Config) error {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
+	return a.saveLocked(ctx, c)
+}
+
+// UpdateConfig 在锁内基于最新配置的副本执行 fn，再校验并保存，返回保存后的配置。
+// fn 返回错误时不保存。
+func (a *App) UpdateConfig(ctx context.Context, fn func(c *config.Config) error) (*config.Config, error) {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
+	c := a.Config().Clone()
+	if err := fn(c); err != nil {
+		return nil, err
+	}
+	if err := a.saveLocked(ctx, c); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// saveLocked 校验、持久化并热更新配置，调用方须持有 saveMu。
+// 只唤醒配置确实变化的任务，避免每次点“关注”都触发所有来源立刻请求上游。
+func (a *App) saveLocked(ctx context.Context, c *config.Config) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
@@ -161,6 +186,7 @@ func (a *App) updateStatus(id string, fn func(s *SourceStatus)) {
 	fn(a.status[id])
 }
 
+// Log 输出运行日志到标准错误，部署后用 docker logs 查看；不写数据库。
 func (a *App) Log(level, scope, msg string) {
 	switch level {
 	case "error":
@@ -169,10 +195,6 @@ func (a *App) Log(level, scope, msg string) {
 		slog.Warn(msg, "scope", scope)
 	default:
 		slog.Info(msg, "scope", scope)
-	}
-	// 日志写库失败不影响主流程，仅输出到标准错误。
-	if err := a.Store.AddLog(context.Background(), level, scope, msg); err != nil {
-		slog.Error("日志写入失败", "err", err)
 	}
 }
 
@@ -250,7 +272,7 @@ func (a *App) runPrune(ctx context.Context) {
 	t := time.NewTicker(6 * time.Hour)
 	defer t.Stop()
 	for {
-		if err := a.Store.Prune(ctx, 30, 7, 7); err != nil && ctx.Err() == nil {
+		if err := a.Store.Prune(ctx, 30, 7); err != nil && ctx.Err() == nil {
 			a.Log("error", "store", err.Error())
 		}
 		select {

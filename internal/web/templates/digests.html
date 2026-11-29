@@ -5,7 +5,7 @@
     <span class="muted small">{{fmtTime .PeriodStart}} – {{fmtTime .PeriodEnd}} · {{.ItemCount}} 篇文章、{{.StockCount}} 条补货 · {{if eq .Trigger "manual"}}手动{{else}}定时{{end}}</span>
     <span class="spacer"></span>
     {{if eq .PushStatus "sent"}}<span class="push sent">已推送</span>
-    {{else if eq .PushStatus "failed"}}<span class="push pending" title="{{.PushError}}">推送失败</span>
+    {{else if eq .PushStatus "pending"}}<span class="push pending" title="{{.PushError}}">待重试</span>
     {{else if eq .PushStatus "dropped"}}<span class="push dropped" title="{{.PushError}}">已丢弃</span>{{end}}
   </header>
   <div class="digest-body">{{.Content}}</div>
@@ -14,21 +14,5 @@
 
 {{define "digest-rows"}}
 {{range .Digests}}{{template "digest-item" .}}{{end}}
-{{if .Next}}<button class="secondary outline more" hx-get="/digests?before={{.Next}}" hx-target="this" hx-swap="outerHTML">加载更多</button>{{end}}
+{{if .Next}}<button class="secondary outline more" hx-get="/?before={{.Next}}" hx-target="this" hx-swap="outerHTML">加载更早的简报</button>{{end}}
 {{end}}
-
-{{define "digests"}}{{template "head" .}}
-{{with .Data}}
-<header class="page-head">
-  <div>
-    <h1>简报</h1>
-    <p class="muted">{{if not .Cfg.AI.Ready}}AI 接口未配置，无法生成。<a href="/settings#ai">去配置</a>{{else if .NextDigest.IsZero}}定时简报未开启，可以手动生成。<a href="/settings#digest">开启定时简报</a>{{else}}下次自动生成：{{fmtFull .NextDigest}}。<a href="/settings#digest">修改时间与提示词</a>{{end}}</p>
-  </div>
-  <div class="page-meta">
-    <button hx-post="/digests/now" hx-target="next .result" {{if not .Cfg.AI.Ready}}disabled title="请先配置 AI 接口"{{end}}>立即生成</button><span class="result"></span>
-  </div>
-</header>
-{{template "digest-rows" .}}
-{{if not .Digests}}<p class="empty">还没有简报。{{if .Cfg.AI.Ready}}点“立即生成”汇总最近 24 小时的内容。{{end}}</p>{{end}}
-{{end}}
-{{template "foot" .}}{{end}}

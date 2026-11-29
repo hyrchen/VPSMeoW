@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -53,11 +54,23 @@ func nextDigestTime(times []string, after time.Time) time.Time {
 }
 
 func (a *App) runDigest(ctx context.Context) {
+	retry := 0 // 本时间点已重试的次数
+	var retryAt time.Time
 	for {
+		pending := a.retryPendingDigests(ctx)
+		if !a.Config().Digest.Enabled {
+			retry, retryAt = 0, time.Time{} // 定时简报被关闭，不再重试
+		}
 		next := a.NextDigest()
+		if !retryAt.IsZero() && (next.IsZero() || retryAt.Before(next)) {
+			next = retryAt // 失败重试排在下一个定时点之前
+		}
 		wait := time.Hour // 未配置时间时定期醒来检查配置
 		if !next.IsZero() {
 			wait = time.Until(next)
+		}
+		if pending {
+			wait = min(wait, digestPushRetry) // 有推送失败的简报时提前醒来补推
 		}
 		t := time.NewTimer(wait)
 		select {
@@ -69,13 +82,63 @@ func (a *App) runDigest(ctx context.Context) {
 			continue // 配置变化，重新计算下一个时间点
 		case <-t.C:
 		}
-		if next.IsZero() {
+		if next.IsZero() || time.Now().Before(next) {
+			continue // 只是为补推提前醒来
+		}
+		_, err := a.GenerateDigest(ctx, "schedule")
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			retry, retryAt = 0, time.Time{}
 			continue
 		}
-		if _, err := a.GenerateDigest(ctx, "schedule"); err != nil && ctx.Err() == nil {
-			a.Log("error", "digest", "定时汇总失败："+err.Error())
+		retry++
+		if retry > len(digestRetryDelays) {
+			a.Log("error", "digest", fmt.Sprintf("定时汇总失败，已重试 %d 次，放弃本次：%s", len(digestRetryDelays), err))
+			if a.Config().Meow.NotifyErrors {
+				a.notifySystem(ctx, "⚠️ 简报生成失败", fmt.Sprintf("已重试 %d 次仍失败：%s\n这段时间的内容会并入下一次简报。", len(digestRetryDelays), source.Truncate(err.Error(), 120)))
+			}
+			retry, retryAt = 0, time.Time{}
+			continue
 		}
+		d := digestRetryDelays[retry-1]
+		retryAt = time.Now().Add(d)
+		a.Log("error", "digest", fmt.Sprintf("定时汇总失败，%s后重试：%s", humanDuration(d), err))
 	}
+}
+
+// digestRetryDelays 为定时汇总失败后的重试间隔，逐次拉长。
+var digestRetryDelays = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}
+
+// digestPushRetry 为简报推送失败后的补推间隔。
+const digestPushRetry = 5 * time.Minute
+
+// retryPendingDigests 补推之前推送失败的汇总；超过 pendingMaxAge 的放弃。返回是否仍有待补推的。
+func (a *App) retryPendingDigests(ctx context.Context) bool {
+	if a.Config().Meow.Nickname == "" {
+		return false
+	}
+	list, err := a.Store.PendingDigests(ctx)
+	if err != nil {
+		a.Log("error", "digest", err.Error())
+		return false
+	}
+	left := false
+	for _, d := range list {
+		if ctx.Err() != nil {
+			return false
+		}
+		if time.Since(d.CreatedAt) > pendingMaxAge {
+			if err := a.Store.UpdateDigestPush(ctx, d.ID, store.PushDropped, "超过重试期限："+d.PushError); err != nil {
+				a.Log("error", "digest", err.Error())
+			}
+			continue
+		}
+		a.pushDigest(ctx, d)
+		left = left || d.PushStatus == store.PushPending
+	}
+	return left
 }
 
 // GenerateDigest 生成一次汇总并推送。trigger 为 schedule 或 manual。
@@ -113,15 +176,16 @@ func (a *App) GenerateDigest(ctx context.Context, trigger string) (*store.Digest
 		a.Log("info", "digest", "上次汇总以来没有新内容，跳过")
 		return nil, a.Store.Set(ctx, digestLastKey, end.Format(time.RFC3339))
 	}
-	material := buildMaterial(start, end, items, events, cfg.Digest.MaxItems)
+	mat := buildMaterial(start, end, items, events, cfg.Digest.MaxItems)
 	actx, cancel := context.WithTimeout(ctx, time.Duration(cfg.AI.TimeoutSec)*time.Second+10*time.Second)
-	content, err := a.AI.Summarize(actx, cfg.AI, cfg.Digest.Prompt, material)
+	content, err := a.AI.Summarize(actx, cfg.AI, cfg.Digest.Prompt, mat.text)
 	cancel()
 	if err != nil {
 		return nil, err
 	}
+	// 计数为实际交给 AI 的条数，与简报内容一致。
 	d := &store.Digest{
-		CreatedAt: end, PeriodStart: start, PeriodEnd: end, ItemCount: len(items), StockCount: len(events),
+		CreatedAt: end, PeriodStart: start, PeriodEnd: end, ItemCount: mat.items, StockCount: mat.events,
 		Content: content, Trigger: trigger, PushStatus: store.PushNone,
 	}
 	if err := a.Store.InsertDigest(ctx, d); err != nil {
@@ -130,7 +194,11 @@ func (a *App) GenerateDigest(ctx context.Context, trigger string) (*store.Digest
 	if err := a.Store.Set(ctx, digestLastKey, end.Format(time.RFC3339)); err != nil {
 		return nil, err
 	}
-	a.Log("info", "digest", fmt.Sprintf("已生成汇总：%d 篇文章、%d 条补货事件", len(items), len(events)))
+	msg := fmt.Sprintf("已生成汇总：%d 篇文章、%d 条补货事件", mat.items, mat.events)
+	if mat.omitItems+mat.omitStocks > 0 {
+		msg += fmt.Sprintf("（超出素材上限，省略 %d 篇文章、%d 个产品，可在设置中调大上限）", mat.omitItems, mat.omitStocks)
+	}
+	a.Log("info", "digest", msg)
 	a.Hub.Publish(Event{Kind: "digest", ID: d.ID})
 	if cfg.Digest.Push && cfg.Meow.Nickname != "" {
 		a.pushDigest(ctx, d)
@@ -160,8 +228,8 @@ func (a *App) pushDigest(ctx context.Context, d *store.Digest) {
 	case errors.Is(err, notify.ErrRejected):
 		status, msg = store.PushDropped, err.Error()
 	default:
-		status, msg = "failed", err.Error()
-		a.Log("error", "digest", "汇总推送失败："+err.Error())
+		status, msg = store.PushPending, err.Error() // 由 runDigest 定期补推
+		a.Log("error", "digest", "汇总推送失败，稍后重试："+err.Error())
 	}
 	if uerr := a.Store.UpdateDigestPush(ctx, d.ID, status, msg); uerr != nil {
 		a.Log("error", "digest", uerr.Error())
@@ -169,31 +237,49 @@ func (a *App) pushDigest(ctx context.Context, d *store.Digest) {
 	d.PushStatus, d.PushError = status, msg
 }
 
-// buildMaterial 把素材整理成给 AI 的纯文本。补货事件按商家归并成一行一个产品，
-// 文章按来源分组；总条数超过 maxItems 时优先保留最新的。
-func buildMaterial(start, end time.Time, items []*store.Item, events []*store.StockEvent, maxItems int) string {
+// material 为交给 AI 的素材及其实际包含的条数。
+type material struct {
+	text       string
+	items      int // 实际包含的文章数
+	events     int // 实际包含的补货事件数（按产品归并前）
+	omitItems  int // 因超出上限省略的文章数
+	omitStocks int // 因超出上限省略的产品数
+}
+
+// buildMaterial 把素材整理成给 AI 的纯文本。补货事件按产品归并成一行，最多占一半上限；
+// 文章按来源分组。超出上限时保留最新的，并在素材中注明省略了多少，让 AI 与读者都知道并不完整。
+func buildMaterial(start, end time.Time, items []*store.Item, events []*store.StockEvent, maxItems int) material {
+	var m material
 	var b strings.Builder
 	fmt.Fprintf(&b, "时间范围：%s 至 %s（北京时间）\n\n", start.In(CST).Format("01-02 15:04"), end.In(CST).Format("01-02 15:04"))
 
-	if len(events) > 0 {
+	lines := stockLines(events)
+	if len(lines) > maxItems/2 {
+		m.omitStocks = len(lines) - maxItems/2
+		lines = lines[m.omitStocks:]
+	}
+	for _, l := range lines {
+		m.events += l.events
+	}
+	if len(lines) > 0 {
 		b.WriteString("【补货事件】\n")
-		lines := stockLines(events)
-		if len(lines) > maxItems/2 {
-			lines = lines[len(lines)-maxItems/2:]
+		if m.omitStocks > 0 {
+			fmt.Fprintf(&b, "（另有 %d 个产品的较早变化因篇幅省略）\n", m.omitStocks)
 		}
 		for _, l := range lines {
-			b.WriteString(l)
+			b.WriteString(l.text)
 			b.WriteByte('\n')
 		}
 		b.WriteByte('\n')
 	}
 
-	budget := maxItems
-	if len(events) > 0 {
-		budget = maxItems - min(len(stockLines(events)), maxItems/2)
+	if budget := maxItems - len(lines); len(items) > budget {
+		m.omitItems = len(items) - budget
+		items = items[m.omitItems:]
 	}
-	if len(items) > budget {
-		items = items[len(items)-budget:]
+	m.items = len(items)
+	if m.omitItems > 0 {
+		fmt.Fprintf(&b, "（另有 %d 篇较早的文章因篇幅省略）\n\n", m.omitItems)
 	}
 	bySource := map[string][]*store.Item{}
 	for _, it := range items {
@@ -227,31 +313,40 @@ func buildMaterial(start, end time.Time, items []*store.Item, events []*store.St
 		}
 		b.WriteByte('\n')
 	}
-	return strings.TrimSpace(b.String())
+	m.text = strings.TrimSpace(b.String())
+	return m
 }
 
-// stockLines 把事件按产品归并：每个产品一行，记录补货次数、最后状态和时间。
-func stockLines(events []*store.StockEvent) []string {
+type stockLine struct {
+	text   string
+	events int // 归并进这一行的事件数
+}
+
+// stockLines 把事件按产品归并：每个产品一行，记录补货次数、最后状态和时间；按最后变化排序，最新的在后。
+func stockLines(events []*store.StockEvent) []stockLine {
 	type agg struct {
 		e        *store.StockEvent
 		restocks int
-		first    time.Time
+		n        int
 	}
 	order := []string{}
 	m := map[string]*agg{}
 	for _, e := range events {
 		g, ok := m[e.ProductID]
 		if !ok {
-			g = &agg{first: e.TS}
+			g = &agg{}
 			m[e.ProductID] = g
 			order = append(order, e.ProductID)
 		}
 		g.e = e
+		g.n++
 		if e.Type == "restock" {
 			g.restocks++
 		}
 	}
-	var out []string
+	// 截断时保留最新的：按最后一条事件的 seq 排序，而不是按首次出现。
+	slices.SortStableFunc(order, func(x, y string) int { return cmp.Compare(m[x].e.Seq, m[y].e.Seq) })
+	var out []stockLine
 	for _, id := range order {
 		g := m[id]
 		state := "目前有货"
@@ -261,12 +356,12 @@ func stockLines(events []*store.StockEvent) []string {
 				state += "（本次有货 " + humanDuration(time.Duration(*g.e.InStockSec)*time.Second) + "）"
 			}
 		}
-		spec := g.e.SpecText
-		if spec != "" {
-			spec = " " + spec
+		desc := joinNonEmpty(" ", g.e.SpecText, g.e.Price)
+		if desc != "" {
+			desc = " " + desc
 		}
-		out = append(out, fmt.Sprintf("- %s %s%s：补货 %d 次，%s，最后变化 %s %s",
-			g.e.MerchantName, g.e.Name, spec, g.restocks, state, g.e.TS.In(CST).Format("01-02 15:04"), g.e.URL))
+		out = append(out, stockLine{events: g.n, text: fmt.Sprintf("- %s %s%s：补货 %d 次，%s，最后变化 %s %s",
+			g.e.MerchantName, g.e.Name, desc, g.restocks, state, g.e.TS.In(CST).Format("01-02 15:04"), g.e.URL)})
 	}
 	return out
 }

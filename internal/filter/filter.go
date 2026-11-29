@@ -81,6 +81,24 @@ func MatchItem(it source.Item, r config.Rules, passAll bool) Result {
 	return Result{Matched: true, Reason: strings.Join(reasons, " | ")}
 }
 
+// Describe 把存储的命中原因转成易读的文字，供页面和推送共用：
+// "关键词:补货,库存 | 组合词:家+人" → "补货、库存（关键词）；家+人（组合词）"。
+// 存储格式保持不变，旧记录无需迁移；没有“类型:值”结构的原因（如“版块过滤”）原样返回。
+func Describe(reason string) string {
+	parts := strings.Split(reason, " | ")
+	for i, p := range parts {
+		kind, val, ok := strings.Cut(p, ":")
+		if !ok || kind == "" || val == "" {
+			continue
+		}
+		if kind != "正则" { // 正则本身可能含逗号，不拆
+			val = strings.ReplaceAll(val, ",", "、")
+		}
+		parts[i] = val + "（" + kind + "）"
+	}
+	return strings.Join(parts, "；")
+}
+
 // MatchStock 判断补货/售罄事件是否推送：关注的产品与订阅商家的产品推送，
 // 售罄事件只在开启“售罄也推送”时推送。
 func MatchStock(e source.StockEvent, s config.Stock) Result {

@@ -6,14 +6,14 @@
     {{if .Author}}<span class="muted">@{{.Author}}</span>{{end}}
     <time class="muted" datetime="{{fmtFull .Published}}" title="{{fmtFull .Published}}">{{ago .Published}}</time>
     <span class="spacer"></span>
-    {{if eq .Status "filtered"}}<span class="tag off" title="{{.RuleReason}}">已过滤</span>{{else if eq .Status "baseline"}}<span class="tag off" title="首次扫描或超过 24 小时的旧内容，不处理">基线</span>{{end}}
+    {{if eq .Status "filtered"}}<span class="tag off" title="{{why .RuleReason}}">已过滤</span>{{else if eq .Status "baseline"}}<span class="tag off" title="首次扫描或超过 24 小时的旧内容，不处理">基线</span>{{end}}
     {{if eq .PushStatus "sent"}}<span class="push sent" title="已推送 {{fmtFull .PushedAt}}">已推送</span>
     {{else if eq .PushStatus "pending"}}<span class="push pending" title="{{.PushError}}">待推送</span>
     {{else if eq .PushStatus "dropped"}}<span class="push dropped" title="{{.PushError}}">已丢弃</span>{{end}}
   </div>
   <h3 class="item-title"><a href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a></h3>
   {{if .Summary}}<p class="item-sum">{{.Summary}}</p>{{end}}
-  {{if and .RuleReason (ne .RuleReason "全部接收")}}<p class="item-why muted">{{if eq .Status "matched"}}命中：{{else}}规则：{{end}}{{.RuleReason}}</p>{{end}}
+  {{if and .RuleReason (ne .RuleReason "全部接收")}}<p class="item-why muted">{{if eq .Status "matched"}}命中：{{else}}规则：{{end}}{{why .RuleReason}}</p>{{end}}
 </article>
 {{end}}
 
