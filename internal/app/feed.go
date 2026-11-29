@@ -116,12 +116,11 @@ func (a *App) PollFeed(ctx context.Context, f *source.Feed) error {
 	return nil
 }
 
-// processItem 对一条新文章执行规则，命中且来源开启单条推送时推送；
-// 未开启单条推送的命中内容只进入页面和定时汇总。
+// processItem 用全部文章规则匹配一篇新文章：命中且有规则要求推送时单条推送；
+// 只命中“只进简报”的规则时，命中内容只进入文章历史和定时简报。
 func (a *App) processItem(ctx context.Context, f *source.Feed, it source.Item, rec *store.Item) error {
 	cfg := a.Config()
-	fc := cfg.Feeds[f.ID]
-	m := filter.MatchItem(it, fc.Rules, fc.PassAll)
+	m := filter.MatchRules(f.ID, it, cfg.ItemRules)
 	rec.RuleReason = m.Reason
 	if !m.Matched {
 		rec.Status = store.StatusFiltered
@@ -130,7 +129,7 @@ func (a *App) processItem(ctx context.Context, f *source.Feed, it source.Item, r
 	}
 	rec.Status = store.StatusMatched
 	// 未配置昵称时只在页面展示，不进入待重试队列。
-	if fc.Push && cfg.Meow.Nickname != "" {
+	if m.Push && cfg.Meow.Nickname != "" {
 		rec.PushStatus = store.PushPending
 	}
 	inserted, err := a.Store.InsertItem(ctx, rec)
@@ -212,8 +211,9 @@ func FormatItem(f *source.Feed, rec *store.Item, showLink bool) notify.Message {
 	if s := source.Truncate(rec.Summary, 100); s != "" {
 		lines = append(lines, s)
 	}
-	if rec.RuleReason != "" && rec.RuleReason != "全部接收" {
-		lines = append(lines, "🎯 "+filter.Describe(rec.RuleReason))
+	// 推送里只写命中的条件，不写规则名：全部接收的规则没有条件，不加这一行。
+	if why := filter.Describe(filter.Conditions(rec.RuleReason)); why != "" {
+		lines = append(lines, "🎯 "+why)
 	}
 	if !rec.Published.IsZero() && time.Since(rec.Published) > pushDelayNote {
 		lines = append(lines, "⏳ 延迟推送，发布于 "+rec.Published.In(CST).Format("01-02 15:04"))

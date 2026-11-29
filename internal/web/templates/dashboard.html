@@ -1,17 +1,18 @@
 {{define "dashboard"}}{{template "head" .}}
+{{$cfg := .Cfg}}
 {{with .Data}}
 {{if .NeedSetup}}
-<p class="notice">还没有设置 MeoW 昵称，命中的内容只会显示在页面上，不会推送。<a href="/settings">去设置</a></p>
+<p class="notice">还没有设置 MeoW 昵称，命中的内容只会显示在页面上，不会推送。点右上角的账号菜单，打开“推送设置”填写。</p>
 {{end}}
 <section class="stats">
   <div><b class="num">{{.Counts.MatchedToday}}</b><span>今日命中文章</span><small class="muted">抓取 {{.Counts.ItemsToday}}</small></div>
   <div><b class="num">{{.Counts.PushedToday}}</b><span>今日推送文章</span><small class="muted">只统计单条推送</small></div>
   <div><b class="num">{{.Counts.StockToday}}</b><span>今日库存事件</span><small class="muted">推送 {{.Counts.StockPushed}}</small></div>
-  <div><b class="num">{{if .NextDigest.IsZero}}—{{else}}{{hm .NextDigest}}{{end}}</b><span>下次简报</span><small class="muted">{{if not .Cfg.Digest.Enabled}}未开启{{else if not .Cfg.AI.Ready}}AI 未配置{{else}}{{if sameDay .NextDigest}}今天{{else}}明天{{end}}{{end}}</small></div>
+  <div><b class="num">{{if .NextDigest.IsZero}}—{{else}}{{hm .NextDigest}}{{end}}</b><span>下次简报</span><small class="muted">{{if not $cfg.Digest.Enabled}}未开启{{else if not $cfg.AI.Ready}}AI 未配置{{else}}{{if sameDay .NextDigest}}今天{{else}}明天{{end}}{{end}}</small></div>
 </section>
 
 <section class="card status-card">
-  <header class="sec-head"><h2>运行状态</h2><span class="muted small">运行日志请用 <code>docker logs vpsmeow</code> 查看</span></header>
+  <header class="sec-head"><h2>接口状态</h2><span class="muted small">运行日志请用 <code>docker logs vpsmeow</code> 查看</span></header>
   <div class="table-wrap">
   <table class="status-table">
     <thead><tr><th>来源</th><th>状态</th><th>最近成功</th><th>最近一轮</th><th></th></tr></thead>
@@ -28,21 +29,23 @@
       <td class="nowrap actions-cell"><button class="secondary outline small-btn" hx-post="/actions/run/{{.ID}}" hx-target="next .result">立即运行</button><span class="result"></span></td>
     </tr>
     {{end}}
+    <tr>
+      <td class="nowrap"><b>AI 接口</b></td>
+      <td><span class="src-state {{if $cfg.AI.Ready}}good{{end}}"><i></i>{{if $cfg.AI.Ready}}已配置{{else if $cfg.AI.Enabled}}配置不完整{{else}}未启用{{end}}</span></td>
+      <td class="nowrap muted">{{if $cfg.AI.Ready}}{{$cfg.AI.Model}}{{else}}—{{end}}</td>
+      <td class="nowrap muted">{{if $cfg.Digest.Enabled}}每天 {{join $cfg.Digest.Times "、"}}{{else}}定时简报未开启{{end}}</td>
+      <td class="nowrap actions-cell">{{if $cfg.AI.Ready}}<button class="secondary outline small-btn" hx-post="/actions/test-ai" hx-target="next .result">测试连接</button><span class="result"></span>{{else}}<a class="small" href="/digests/settings">去配置</a>{{end}}</td>
+    </tr>
     </tbody>
   </table>
   </div>
 </section>
 
 <section class="digests">
-  <header class="sec-head">
-    <h2>简报</h2>
-    <div class="page-meta">
-      <span class="muted small">{{if not .Cfg.AI.Ready}}AI 接口未配置。<a href="/settings#ai">去配置</a>{{else if .NextDigest.IsZero}}定时简报未开启。<a href="/settings#digest">去开启</a>{{else}}下次自动生成 {{fmtTime .NextDigest}} · <a href="/settings#digest">时间与提示词</a>{{end}}</span>
-      <button class="small-btn" hx-post="/digests/now" hx-target="next .result" {{if not .Cfg.AI.Ready}}disabled title="请先配置 AI 接口"{{end}}>立即生成</button><span class="result"></span>
-    </div>
-  </header>
-  {{template "digest-rows" .}}
-  {{if not .Digests}}<p class="empty">还没有简报。{{if .Cfg.AI.Ready}}点“立即生成”汇总最近 24 小时的内容。{{else}}配置 AI 接口后，会在每天设定的时间把各渠道的内容整理成一份简报。{{end}}</p>{{end}}
+  <header class="sec-head"><h2>最新简报</h2>{{if .Digest}}<a href="/digests">全部简报 →</a>{{end}}</header>
+  {{with .Digest}}{{template "digest-item" .}}{{else}}
+  <p class="empty">还没有简报。{{if $cfg.AI.Ready}}到<a href="/digests">简报</a>页点“立即生成”。{{else}}到<a href="/digests/settings">简报设置</a>配置 AI 接口后，会在每天设定的时间把各渠道的内容整理成一份简报。{{end}}</p>
+  {{end}}
 </section>
 {{end}}
 {{template "foot" .}}{{end}}

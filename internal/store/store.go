@@ -126,6 +126,14 @@ func migrate(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	// picked：规则里单独选中了该套餐。旧版“关注产品”的事件即属此类。
+	if added, err := addColumn(db, "stock_events", "picked", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	} else if added {
+		if _, err := db.Exec(`UPDATE stock_events SET picked = 1 WHERE match_reason LIKE '关注产品%'`); err != nil {
+			return err
+		}
+	}
 	// 旧版用非标准状态 failed 表示简报推送失败且从不重试；这些早已过时，统一标为放弃。
 	if _, err = db.Exec(`UPDATE digests SET push_status = 'dropped' WHERE push_status = 'failed'`); err != nil {
 		return err

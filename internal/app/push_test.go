@@ -12,17 +12,17 @@ import (
 
 func sev(seq int64, merchant, typ, id, reason string) *store.StockEvent {
 	return &store.StockEvent{Seq: seq, Merchant: merchant, MerchantName: strings.ToUpper(merchant), Type: typ, ProductID: id,
-		Name: "套餐" + id, SpecText: "1C1G", URL: "https://buy/" + id, TS: time.Now(), MatchReason: reason}
+		Name: "套餐" + id, SpecText: "1C1G", URL: "https://buy/" + id, TS: time.Now(), MatchReason: reason, Picked: reason == "我的套餐"}
 }
 
 func TestPlanStockPushes(t *testing.T) {
 	recs := []*store.StockEvent{
-		sev(1, "panstar", "restock", "p1", "订阅商家"),
-		sev(2, "panstar", "restock", "p2", "订阅商家"),
-		sev(3, "dmit", "restock", "d1", "订阅商家"),
-		sev(4, "panstar", "restock", "p3", "订阅商家"),
-		sev(5, "panstar", "restock", "p9", "关注产品"), // 关注的不参与合并
-		sev(6, "dmit", "soldout", "d2", "订阅商家"),
+		sev(1, "panstar", "restock", "p1", "整家"),
+		sev(2, "panstar", "restock", "p2", "整家"),
+		sev(3, "dmit", "restock", "d1", "整家"),
+		sev(4, "panstar", "restock", "p3", "整家"),
+		sev(5, "panstar", "restock", "p9", "我的套餐"), // 单独选中的不参与合并
+		sev(6, "dmit", "soldout", "d2", "整家"),
 	}
 	plan := planStockPushes(recs)
 	if len(plan) != 4 {
@@ -38,13 +38,13 @@ func TestPlanStockPushes(t *testing.T) {
 
 func TestFormatStock(t *testing.T) {
 	qty := int64(3)
-	r := sev(1, "dmit", "restock", "253", "关注产品")
+	r := sev(1, "dmit", "restock", "253", "我的套餐")
 	r.StockQty = &qty
 	m := FormatStock(r, false)
 	if m.Title != "🟢 DMIT 补货｜套餐253" || m.Category != notify.CatStock || m.ImgURL != notify.IconRestock {
 		t.Errorf("标题/分类/图标错误: %+v", m)
 	}
-	if m.Body != "1C1G\n剩余 3 · ★ 关注的套餐" || m.URL != "https://buy/253" {
+	if m.Body != "1C1G\n剩余 3 · ★ 我的套餐" || m.URL != "https://buy/253" {
 		t.Errorf("正文错误: %q", m.Body)
 	}
 	r.Price = "¥120/月"
@@ -56,7 +56,7 @@ func TestFormatStock(t *testing.T) {
 	}
 
 	sec := int64(99)
-	s := sev(2, "datawave", "soldout", "32", "订阅商家")
+	s := sev(2, "datawave", "soldout", "32", "整家")
 	s.InStockSec = &sec
 	m = FormatStock(s, false)
 	if m.Title != "🔴 DATAWAVE 售罄｜套餐32" || m.ImgURL != notify.IconSoldout || !strings.Contains(m.Body, "本次有货 1 分 39 秒") {
@@ -65,7 +65,7 @@ func TestFormatStock(t *testing.T) {
 
 	var many []*store.StockEvent
 	for i := range 7 {
-		many = append(many, sev(int64(i), "panstar", "restock", string(rune('a'+i)), "订阅商家"))
+		many = append(many, sev(int64(i), "panstar", "restock", string(rune('a'+i)), "整家"))
 	}
 	g := FormatStockGroup(many, false)
 	if g.Title != "🟢 PANSTAR 补货 7 个套餐" || !strings.HasSuffix(g.Body, "……另有 2 个") || strings.Count(g.Body, "\n") != 5 {
@@ -116,7 +116,7 @@ func TestHealthSummary(t *testing.T) {
 	a.recordResult(t.Context(), "nodeseek", nil)
 	a.updateStatus("gwvps", func(s *SourceStatus) { s.LastError = "HTTP 500" })
 	got := a.healthSummary()
-	for _, want := range []string{"NodeSeek ✓", "国外VPS测评 ✗", "国外VPS测评：HTTP 500", "补货：订阅 0 家商家", "简报：未开启"} {
+	for _, want := range []string{"NodeSeek ✓", "国外VPS测评 ✗", "国外VPS测评：HTTP 500", "补货：0 条规则启用，监听 0 家商家", "简报：未开启"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("缺少 %q:\n%s", want, got)
 		}

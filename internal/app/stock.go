@@ -23,14 +23,13 @@ const (
 	stockWaitSec  = 30
 )
 
-// runStock 只为订阅商家和关注产品所属商家做长轮询；两者都为空时完全不请求事件接口。
+// runStock 只为启用的补货规则涉及的商家做长轮询；没有时完全不请求事件接口。
 func (a *App) runStock(ctx context.Context) {
 	backoff := time.Second
 	for {
-		sc := a.Config().Stock
-		if !sc.Enabled || len(sc.EventMerchants()) == 0 {
+		if len(a.Config().EventMerchants()) == 0 {
 			a.updateStatus("stock", func(s *SourceStatus) { s.LastError, s.Failures = "", 0 })
-			// 订阅或关注变化时 SaveConfig 会唤醒这里。
+			// 补货规则变化时 SaveConfig 会唤醒这里。
 			if !a.sleep(ctx, "stock", time.Hour) {
 				return
 			}
@@ -62,7 +61,7 @@ func (a *App) PollStock(ctx context.Context, wait int) error {
 	case <-a.wake["stock"]:
 	default:
 	}
-	merchants := a.Config().Stock.EventMerchants()
+	merchants := a.Config().EventMerchants()
 	scope := strings.Join(merchants, ",")
 	raw, ok, err := a.Store.Get(ctx, stockCursorKey)
 	if err != nil {
@@ -230,8 +229,8 @@ func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source
 		rec.TS = time.Now()
 	}
 	a.applyEventToCatalog(e)
-	m := filter.MatchStock(e, cfg.Stock)
-	rec.Matched, rec.MatchReason = m.Matched, m.Reason
+	m := filter.MatchStock(e, cfg.StockRules)
+	rec.Matched, rec.MatchReason, rec.Picked = m.Matched, m.Reason, m.Picked
 	push := m.Matched && cfg.Meow.Nickname != ""
 	if push && time.Since(rec.TS) > time.Duration(cfg.Stock.StaleMin)*time.Minute {
 		// 断线续传时拿到的旧补货已无时效价值。
@@ -297,7 +296,7 @@ type stockPush struct {
 	events []*store.StockEvent
 }
 
-// planStockPushes 把一批待推送事件分组：关注的套餐始终单独推送；
+// planStockPushes 把一批待推送事件分组：规则里单独选中的套餐始终单独推送；
 // 其余按（商家, 类型）归组，达到 mergeMin 个产品时合并为一条，否则逐条推送。
 func planStockPushes(recs []*store.StockEvent) []stockPush {
 	type key struct{ merchant, typ string }
@@ -305,7 +304,7 @@ func planStockPushes(recs []*store.StockEvent) []stockPush {
 	groups := map[key][]*store.StockEvent{}
 	var out []stockPush
 	for _, r := range recs {
-		if r.MatchReason == "关注产品" {
+		if r.Picked {
 			out = append(out, stockPush{events: []*store.StockEvent{r}})
 			continue
 		}
@@ -370,7 +369,7 @@ func (a *App) pushStockBatch(ctx context.Context, recs []*store.StockEvent) {
 }
 
 // FormatStock 生成单个套餐的补货 / 售罄推送：
-// 标题“🟢 商家 补货｜套餐”，正文为“配置 · 价格”，以及剩余数量 / 有货时长 / 是否关注。
+// 标题“🟢 商家 补货｜套餐”，正文为“配置 · 价格”，以及剩余数量 / 有货时长 / 命中的规则。
 func FormatStock(rec *store.StockEvent, showLink bool) notify.Message {
 	icon, verb, img := "🟢", "补货", notify.IconRestock
 	if rec.Type == "soldout" {
@@ -388,8 +387,8 @@ func FormatStock(rec *store.StockEvent, showLink bool) notify.Message {
 	if rec.Type == "soldout" && rec.InStockSec != nil {
 		extra = append(extra, "本次有货 "+humanDuration(time.Duration(*rec.InStockSec)*time.Second))
 	}
-	if rec.MatchReason == "关注产品" {
-		extra = append(extra, "★ 关注的套餐")
+	if rec.Picked && rec.MatchReason != "" {
+		extra = append(extra, "★ "+rec.MatchReason)
 	}
 	if len(extra) > 0 {
 		lines = append(lines, strings.Join(extra, " · "))

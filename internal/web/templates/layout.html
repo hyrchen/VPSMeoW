@@ -16,15 +16,22 @@
     <a class="brand" href="/"><img src="{{asset "favicon.svg"}}" alt="" width="22" height="22">VPSMeoW</a>
     <ul class="nav-links">
       <li><a href="/" {{if eq .Active "dashboard"}}aria-current="page"{{end}}>总览</a></li>
-      <li><a href="/items" {{if eq .Active "items"}}aria-current="page"{{end}}>信息流</a></li>
+      <li><a href="/digests" {{if eq .Active "digests"}}aria-current="page"{{end}}>简报</a></li>
+      <li><a href="/items" {{if eq .Active "items"}}aria-current="page"{{end}}>文章</a></li>
       <li><a href="/stock" {{if eq .Active "stock"}}aria-current="page"{{end}}>补货</a></li>
-      <li><a href="/settings" {{if eq .Active "settings"}}aria-current="page"{{end}}>设置</a></li>
     </ul>
-    <div class="nav-right">
-      <button class="link" hx-post="/logout">退出</button>
-    </div>
+    <details class="user-menu">
+      <summary class="user-pill" aria-label="账号菜单"><span class="avatar" aria-hidden="true">{{initial .User}}</span><span class="user-name">{{.User}}</span></summary>
+      <div class="user-pop" role="menu">
+        <button type="button" role="menuitem" data-open="dlg-push">推送设置</button>
+        <button type="button" role="menuitem" data-open="dlg-account">修改账号密码</button>
+        <hr>
+        <button type="button" role="menuitem" hx-post="/logout">退出登录</button>
+      </div>
+    </details>
   </nav>
 </header>
+{{template "dialogs" .}}
 <main class="container">
 {{end}}
 
@@ -34,7 +41,44 @@
 </html>
 {{end}}
 
+{{/* 用户胶囊里的两个弹框：推送设置与修改账号密码。 */}}
+{{define "dialogs"}}
+<dialog id="dlg-push" aria-labelledby="dlg-push-title">
+  <article>
+    <header><button type="button" class="close-dlg" aria-label="关闭" rel="prev"></button><h3 id="dlg-push-title">推送设置</h3></header>
+    <form hx-post="/settings/general" hx-target="find .result">
+      <label>MeoW 昵称<input name="nickname" value="{{.Cfg.Meow.Nickname}}" placeholder="在 MeoW App 中查看"><small>留空则只在网页上显示，不推送。</small></label>
+      <label class="inline"><input type="checkbox" role="switch" name="show_link" {{if .Cfg.Meow.ShowLink}}checked{{end}}>正文附带可复制链接</label>
+      <label class="inline"><input type="checkbox" role="switch" name="notify_errors" {{if .Cfg.Meow.NotifyErrors}}checked{{end}}>来源连续失败时推送告警与恢复通知</label>
+      <label class="inline"><input type="checkbox" role="switch" name="notify_startup" {{if .Cfg.Meow.NotifyStartup}}checked{{end}}>启动时推送状态</label>
+      <label>自检间隔（小时）<input name="health_hours" type="number" min="0" max="168" value="{{.Cfg.Meow.HealthHours}}"><small>定期推送一次各来源状态和版本更新提示，0 为关闭。</small></label>
+      <div class="actions"><button type="submit">保存</button><button type="button" class="secondary" hx-post="/actions/test-push" hx-target="next .result">发送测试推送</button><span class="result"></span></div>
+    </form>
+  </article>
+</dialog>
+<dialog id="dlg-account" aria-labelledby="dlg-account-title">
+  <article>
+    <header><button type="button" class="close-dlg" aria-label="关闭" rel="prev"></button><h3 id="dlg-account-title">修改账号密码</h3></header>
+    <form hx-post="/actions/password" hx-target="find .result">
+      <label>用户名<input name="username" value="{{.User}}" autocomplete="username" required></label>
+      <label>当前密码<input name="current" type="password" autocomplete="current-password" required></label>
+      <label>新密码<input name="password" type="password" autocomplete="new-password" required></label>
+      <label>确认新密码<input name="password2" type="password" autocomplete="new-password" required></label>
+      <p class="muted small">保存后其他设备上的登录会失效。</p>
+      <div class="actions"><button type="submit">保存</button><span class="result"></span></div>
+    </form>
+  </article>
+</dialog>
+{{end}}
+
+{{/* 页面内子导航，参数为当前子页。 */}}
+{{define "digests-nav"}}<nav class="subnav" aria-label="简报"><a href="/digests" {{if eq . "history"}}aria-current="page"{{end}}>历史</a><a href="/digests/settings" {{if eq . "settings"}}aria-current="page"{{end}}>接口与生成设置</a></nav>{{end}}
+{{define "items-nav"}}<nav class="subnav" aria-label="文章"><a href="/items" {{if eq . "rules"}}aria-current="page"{{end}}>规则</a><a href="/items/history" {{if eq . "history"}}aria-current="page"{{end}}>历史</a></nav>{{end}}
+{{define "stock-nav"}}<nav class="subnav" aria-label="补货"><a href="/stock" {{if eq . "rules"}}aria-current="page"{{end}}>规则</a><a href="/stock/history" {{if eq . "history"}}aria-current="page"{{end}}>历史</a></nav>{{end}}
+
 {{define "flash"}}<span class="flash {{if .OK}}ok{{else}}err{{end}}" role="status">{{.Msg}}</span>{{end}}
+
+{{define "rule-toggle"}}<input type="checkbox" role="switch" aria-label="启用规则" {{if .On}}checked{{end}} hx-post="/rules/{{.Kind}}/{{.ID}}/toggle" hx-swap="outerHTML" hx-trigger="change">{{end}}
 
 {{define "auth"}}<!doctype html>
 <html lang="zh-CN" data-theme="light">

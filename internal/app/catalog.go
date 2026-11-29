@@ -5,16 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/hyrchen/VPSMeoW/internal/config"
 	"github.com/hyrchen/VPSMeoW/internal/source"
 )
 
 // 商家与产品目录：低频（默认 30 分钟）整体拉取一次并存入 SQLite，重启后直接读缓存，
-// 不必立刻请求上游。订阅商家的事件到达时就地修正对应产品的库存状态，所以已订阅/关注的
-// 产品是实时的；未订阅商家的有货数最多滞后一个刷新周期。
+// 不必立刻请求上游。规则内商家的事件到达时就地修正对应产品的库存状态，所以这些产品
+// 是实时的；其他商家的有货数最多滞后一个刷新周期。
 
 const (
 	catalogKey      = "stock_catalog"
@@ -25,14 +25,6 @@ type Catalog struct {
 	FetchedAt time.Time         `json:"fetched_at"`
 	Merchants []source.Merchant `json:"merchants"`
 	Products  []source.Product  `json:"products"`
-}
-
-// MerchantView 为商家卡片的展示数据。
-type MerchantView struct {
-	source.Merchant
-	InStockNow int // 以目录（含事件修正）计算的有货数
-	Subscribed bool
-	Watched    int // 该商家下被单独关注的产品数
 }
 
 type catalogState struct {
@@ -90,7 +82,8 @@ func (a *App) RefreshCatalog(ctx context.Context) error {
 	return nil
 }
 
-// runCatalog 按固定周期刷新目录；有缓存且未过期时启动后不立即请求。
+// runCatalog 按固定周期预取目录；有缓存且未过期时启动后不立即请求。
+// 补货监控停用时也照常预取：新建补货规则时要选商家和套餐，目录需要事先就绪。
 func (a *App) runCatalog(ctx context.Context) {
 	for {
 		wait := time.Duration(0)
@@ -107,13 +100,6 @@ func (a *App) runCatalog(ctx context.Context) {
 			case <-a.wake["catalog"]:
 				t.Stop()
 			}
-		}
-		if !a.Config().Stock.Enabled {
-			// 停用时不请求上游，下一周期再看。
-			if !a.sleep(ctx, "catalog", catalogInterval) {
-				return
-			}
-			continue
 		}
 		err := a.RefreshCatalog(ctx)
 		if ctx.Err() != nil {
@@ -166,39 +152,39 @@ func (a *App) applyEventToCatalog(e source.StockEvent) {
 	}
 }
 
-// MerchantViews 汇总商家卡片：订阅的排在前面，其余按名称排序。
-func (a *App) MerchantViews() []MerchantView {
+// MerchantNode 为规则编辑器里多级列表的一个商家节点：商家及其全部套餐（按名称排序）。
+type MerchantNode struct {
+	source.Merchant
+	InStockNow int
+	Items      []source.Product
+}
+
+// CatalogTree 返回按名称排序的商家与套餐，供新建 / 编辑补货规则时选择。
+// 数据来自定时预取并缓存在数据库里的目录，打开页面不请求上游。
+func (a *App) CatalogTree() []MerchantNode {
 	cat := a.CatalogSnapshot()
 	if cat == nil {
 		return nil
 	}
-	sc := a.Config().Stock
-	sub := map[string]bool{}
-	for _, m := range sc.Subscribed {
-		sub[m] = true
-	}
-	watched := map[string]int{}
-	for _, id := range sc.Watch {
-		watched[config.ProductMerchant(id)]++
-	}
 	a.catalog.mu.RLock()
-	inStock := map[string]int{}
+	byMerchant := map[string][]source.Product{}
 	for _, p := range cat.Products {
-		if p.InStock {
-			inStock[p.Merchant]++
-		}
+		byMerchant[p.Merchant] = append(byMerchant[p.Merchant], p)
 	}
 	a.catalog.mu.RUnlock()
-	out := make([]MerchantView, 0, len(cat.Merchants))
+	out := make([]MerchantNode, 0, len(cat.Merchants))
 	for _, m := range cat.Merchants {
-		out = append(out, MerchantView{Merchant: m, InStockNow: inStock[m.ID], Subscribed: sub[m.ID], Watched: watched[m.ID]})
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Subscribed != out[j].Subscribed {
-			return out[i].Subscribed
+		items := byMerchant[m.ID]
+		sort.SliceStable(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+		n := MerchantNode{Merchant: m, Items: items}
+		for _, p := range items {
+			if p.InStock {
+				n.InStockNow++
+			}
 		}
-		return out[i].Name < out[j].Name
-	})
+		out = append(out, n)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
 	return out
 }
 

@@ -147,11 +147,8 @@ func (a *App) saveLocked(ctx context.Context, c *config.Config) error {
 			a.Wake(id)
 		}
 	}
-	if old.Stock.Enabled != c.Stock.Enabled || !slices.Equal(old.Stock.EventMerchants(), c.Stock.EventMerchants()) {
+	if !slices.Equal(old.EventMerchants(), c.EventMerchants()) {
 		a.Wake("stock")
-	}
-	if !old.Stock.Enabled && c.Stock.Enabled {
-		a.Wake("catalog")
 	}
 	if old.Digest.Enabled != c.Digest.Enabled || !slices.Equal(old.Digest.Times, c.Digest.Times) {
 		a.Wake("digest")

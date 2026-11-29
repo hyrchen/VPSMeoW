@@ -14,5 +14,60 @@
 
 {{define "digest-rows"}}
 {{range .Digests}}{{template "digest-item" .}}{{end}}
-{{if .Next}}<button class="secondary outline more" hx-get="/?before={{.Next}}" hx-target="this" hx-swap="outerHTML">加载更早的简报</button>{{end}}
+{{if .Next}}<button class="secondary outline more" hx-get="/digests?before={{.Next}}" hx-target="this" hx-swap="outerHTML">加载更早的简报</button>{{end}}
 {{end}}
+
+{{define "digests"}}{{template "head" .}}
+{{$cfg := .Cfg}}
+{{template "digests-nav" .Tab}}
+{{with .Data}}
+<header class="page-head">
+  <div>
+    <h1>简报</h1>
+    <p class="muted">{{if not $cfg.AI.Ready}}AI 接口未配置，无法生成。<a href="/digests/settings">去配置</a>{{else if .NextDigest.IsZero}}定时简报未开启，可以手动生成。<a href="/digests/settings">开启定时简报</a>{{else}}下次自动生成：{{fmtFull .NextDigest}}。{{end}}</p>
+  </div>
+  <div class="page-meta">
+    <button hx-post="/digests/now" hx-target="next .result" {{if not $cfg.AI.Ready}}disabled title="请先配置 AI 接口"{{end}}>立即生成</button><span class="result"></span>
+  </div>
+</header>
+{{template "digest-rows" .}}
+{{if not .Digests}}<p class="empty">还没有简报。{{if $cfg.AI.Ready}}点“立即生成”汇总最近 24 小时的内容。{{end}}</p>{{end}}
+{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "digest-settings"}}{{template "head" .}}
+{{template "digests-nav" .Tab}}
+{{with .Cfg}}
+<div class="form-page">
+<section class="card">
+  <h2>AI 接口</h2>
+  <p class="muted small">只用于生成简报，兼容 OpenAI Chat Completions 接口（DeepSeek、OpenAI、硅基流动等）。每次简报调用一次。</p>
+  <form hx-post="/settings/ai" hx-target="find .result">
+    <label class="inline"><input type="checkbox" role="switch" name="enabled" {{if .AI.Enabled}}checked{{end}}>启用 AI</label>
+    <div class="grid2">
+      <label>接口地址<input name="base_url" value="{{.AI.BaseURL}}" placeholder="https://api.deepseek.com/v1"></label>
+      <label>模型<input name="model" value="{{.AI.Model}}" placeholder="deepseek-chat"></label>
+      <label>API Key<input name="api_key" type="password" autocomplete="off" placeholder="{{if .AI.APIKey}}已保存，留空不修改{{else}}sk-…{{end}}"><small>修改接口地址时需要重新填写。</small></label>
+      <label>超时（秒）<input name="timeout_sec" type="number" min="5" max="300" value="{{.AI.TimeoutSec}}"><small>简报素材较多，建议 60 秒以上。</small></label>
+    </div>
+    <div class="actions"><button type="submit">保存</button><button type="button" class="secondary" hx-post="/actions/test-ai" hx-target="next .result">测试连接</button><span class="result"></span></div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>定时生成</h2>
+  <p class="muted small">在每天设定的时间，把上次简报以来命中的文章和补货事件交给 AI，按提示词整理成一段文字。没有新内容时跳过，不调用 AI。</p>
+  <form hx-post="/settings/digest" hx-target="find .result">
+    <label class="inline"><input type="checkbox" role="switch" name="enabled" {{if .Digest.Enabled}}checked{{end}}>启用定时简报</label>
+    <label class="inline"><input type="checkbox" role="switch" name="push" {{if .Digest.Push}}checked{{end}}>生成后推送到 MeoW</label>
+    <div class="grid2">
+      <label>生成时间<input name="times" value="{{join .Digest.Times ", "}}" placeholder="09:00, 21:00"><small>北京时间，多个用逗号分隔。关闭定时简报时仍可手动生成。</small></label>
+      <label>素材上限（条）<input name="max_items" type="number" min="10" max="500" value="{{.Digest.MaxItems}}"><small>超出时保留最新的，并告诉 AI 省略了多少。</small></label>
+    </div>
+    <label>提示词<textarea name="prompt" rows="12">{{.Digest.Prompt}}</textarea><small>作为 system 提示词发送，素材作为用户消息附在后面。清空后保存会恢复默认提示词。</small></label>
+    <div class="actions"><button type="submit">保存</button><span class="result"></span></div>
+  </form>
+</section>
+</div>
+{{end}}
+{{template "foot" .}}{{end}}

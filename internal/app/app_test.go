@@ -121,9 +121,7 @@ func TestPollFeedPushOff(t *testing.T) {
 	a, m := newTestApp(t)
 	ctx := context.Background()
 	cfg := a.Config().Clone()
-	fc := cfg.Feeds[config.NodeSeek]
-	fc.Push = false
-	cfg.Feeds[config.NodeSeek] = fc
+	cfg.ItemRules[0].Push = false // NodeSeek 默认规则改为只进简报
 	a.SaveConfig(ctx, cfg)
 	items := []source.Item{}
 	f := testFeed(&items)
@@ -133,11 +131,11 @@ func TestPollFeedPushOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.sent()) != 0 {
-		t.Fatal("关闭单条推送时不应推送")
+		t.Fatal("只进简报的规则命中时不应推送")
 	}
 	list, _ := a.Store.ListItems(ctx, store.ItemQuery{Limit: 10})
-	if len(list) != 1 || list[0].Status != store.StatusMatched {
-		t.Fatalf("命中内容仍应入库供汇总使用: %+v", list)
+	if len(list) != 1 || list[0].Status != store.StatusMatched || !strings.Contains(list[0].RuleReason, "规则:NodeSeek 补货与优惠") {
+		t.Fatalf("命中内容仍应入库供汇总使用，并记录命中的规则: %+v", list)
 	}
 }
 
@@ -266,8 +264,10 @@ func TestPollStock(t *testing.T) {
 	a, m := newTestApp(t)
 	ctx := context.Background()
 	cfg := a.Config().Clone()
-	cfg.Stock.Subscribed = []string{"dmit"}
-	cfg.Stock.Watch = []string{"vmiss:7"}
+	cfg.StockRules = []config.StockRule{
+		{ID: "r1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}},
+		{ID: "r2", Name: "VMISS 7", Enabled: true, Products: []string{"vmiss:7"}},
+	}
 	a.SaveConfig(ctx, cfg)
 	a.catalog.set(&Catalog{Products: []source.Product{{ID: "dmit:3", Merchant: "dmit", Status: "sold_out"}}})
 
@@ -318,7 +318,7 @@ func TestPollStock(t *testing.T) {
 	// 订阅范围变化（dmit → bwh，vmiss 保留）：保留商家在旧游标之后的事件要取完并推送，
 	// 新商家不回放历史，游标跳到全局最新。
 	cfg = a.Config().Clone()
-	cfg.Stock.Subscribed = []string{"bwh"}
+	cfg.StockRules[0].Merchants = []string{"bwh"}
 	a.SaveConfig(ctx, cfg)
 	latest = 200
 	late := ev(150, "restock", "vmiss:7", now)
