@@ -7,7 +7,7 @@
   <div><b class="num">{{.Counts.MatchedToday}}</b><span>今日命中文章</span><small class="muted">抓取 {{.Counts.ItemsToday}}</small></div>
   <div><b class="num">{{.Counts.PushedToday}}</b><span>今日推送文章</span><small class="muted">只统计单条推送</small></div>
   <div><b class="num">{{.Counts.StockToday}}</b><span>今日库存事件</span><small class="muted">推送 {{.Counts.StockPushed}}</small></div>
-  <div><b class="num">{{if .NextDigest.IsZero}}—{{else}}{{hm .NextDigest}}{{end}}</b><span>下次简报</span><small class="muted">{{if not .Cfg.AI.Ready}}AI 未配置{{else if .NextDigest.IsZero}}未设置时间{{else}}<a href="/digests">查看历史</a>{{end}}</small></div>
+  <div><b class="num">{{if .NextDigest.IsZero}}—{{else}}{{hm .NextDigest}}{{end}}</b><span>下次简报</span><small class="muted">{{if not .Cfg.Digest.Enabled}}未开启{{else if not .Cfg.AI.Ready}}AI 未配置{{else}}<a href="/digests">查看历史</a>{{end}}</small></div>
 </section>
 <div class="sources">
   {{range .Statuses}}

@@ -188,29 +188,38 @@ func (a *App) pushItem(ctx context.Context, f *source.Feed, rec *store.Item) {
 	a.Hub.Publish(Event{Kind: "item", ID: rec.ID})
 }
 
+// pushDelayNote 推送晚于发布时间超过该值时（例如失败后补推），正文注明发布时间。
+const pushDelayNote = 15 * time.Minute
+
+// FormatItem 生成文章推送：标题为原文标题；正文依次为“版块 · 作者”、摘要、命中规则。
+// 不写时间（MeoW 自带接收时间）和链接（点击通知即跳转），除非开启了“附带链接”。
 func FormatItem(f *source.Feed, rec *store.Item, showLink bool) notify.Message {
 	var lines []string
-	head := "📌 " + f.Name
+	var meta []string
 	if rec.Category != "" {
 		cat := rec.Category
 		if name, ok := f.Categories[cat]; ok {
 			cat = name
 		}
-		head += " · " + cat
+		meta = append(meta, cat)
 	}
 	if rec.Author != "" {
-		head += " · 👤 " + rec.Author
+		meta = append(meta, "@"+rec.Author)
 	}
-	lines = append(lines, head)
-	if rec.Summary != "" {
-		lines = append(lines, "📝 "+source.Truncate(rec.Summary, 120))
+	if len(meta) > 0 {
+		lines = append(lines, strings.Join(meta, " · "))
+	}
+	if s := source.Truncate(rec.Summary, 100); s != "" {
+		lines = append(lines, s)
 	}
 	if rec.RuleReason != "" && rec.RuleReason != "全部接收" {
-		lines = append(lines, "🎯 "+rec.RuleReason)
+		lines = append(lines, "🎯 "+strings.ReplaceAll(rec.RuleReason, ":", "："))
 	}
-	lines = append(lines, "🕒 "+rec.Published.In(CST).Format("01-02 15:04"))
+	if !rec.Published.IsZero() && time.Since(rec.Published) > pushDelayNote {
+		lines = append(lines, "⏳ 延迟推送，发布于 "+rec.Published.In(CST).Format("01-02 15:04"))
+	}
 	if showLink && rec.Link != "" {
-		lines = append(lines, "🔗 "+rec.Link)
+		lines = append(lines, rec.Link)
 	}
-	return notify.Message{Group: f.Name, Title: rec.Title, Body: strings.Join(lines, "\n"), URL: rec.Link, ImgURL: f.IconURL}
+	return notify.Message{Category: f.Category, Title: rec.Title, Body: strings.Join(lines, "\n"), URL: rec.Link, ImgURL: f.IconURL}
 }

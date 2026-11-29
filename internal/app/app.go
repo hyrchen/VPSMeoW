@@ -128,7 +128,7 @@ func (a *App) SaveConfig(ctx context.Context, c *config.Config) error {
 	if !old.Stock.Enabled && c.Stock.Enabled {
 		a.Wake("catalog")
 	}
-	if !slices.Equal(old.Digest.Times, c.Digest.Times) {
+	if old.Digest.Enabled != c.Digest.Enabled || !slices.Equal(old.Digest.Times, c.Digest.Times) {
 		a.Wake("digest")
 	}
 	return nil
@@ -178,13 +178,13 @@ func (a *App) Log(level, scope, msg string) {
 
 // ---- 通知 ----
 
-// notifySystem 推送系统类通知（异常 / 恢复 / 测试），失败只记日志。
+// notifySystem 推送系统类通知（启动 / 自检 / 异常 / 恢复），失败只记日志。
 func (a *App) notifySystem(ctx context.Context, title, body string) {
 	cfg := a.Config()
 	if cfg.Meow.Nickname == "" {
 		return
 	}
-	err := a.Meow.Send(ctx, cfg.Meow.Nickname, notify.Message{Group: "VPSMeoW", Title: title, Body: body})
+	err := a.Meow.Send(ctx, cfg.Meow.Nickname, notify.Message{Category: notify.CatSystem, Title: title, Body: body, ImgURL: notify.IconSystem})
 	if err != nil {
 		a.Log("error", "meow", "系统通知推送失败："+err.Error())
 	}
@@ -193,8 +193,7 @@ func (a *App) notifySystem(ctx context.Context, title, body string) {
 func (a *App) TestPush(ctx context.Context) error {
 	cfg := a.Config()
 	return a.Meow.Send(ctx, cfg.Meow.Nickname, notify.Message{
-		Group: "VPSMeoW", Title: "VPSMeoW 测试推送",
-		Body: "MeoW 推送配置正常。\n🕒 " + time.Now().In(CST).Format("2006-01-02 15:04:05"),
+		Category: notify.CatSystem, Title: "🐱 VPSMeoW 测试推送", Body: "MeoW 推送配置正常。", ImgURL: notify.IconSystem,
 	})
 }
 
@@ -202,6 +201,7 @@ func (a *App) TestPush(ctx context.Context) error {
 func (a *App) recordResult(ctx context.Context, id string, err error) {
 	var alert, recovered bool
 	var name string
+	var failures int
 	a.updateStatus(id, func(s *SourceStatus) {
 		name = s.Name
 		s.LastRun = time.Now()
@@ -212,6 +212,7 @@ func (a *App) recordResult(ctx context.Context, id string, err error) {
 		}
 		s.LastError = err.Error()
 		s.Failures++
+		failures = s.Failures
 		if s.Failures == 2 {
 			alert, s.alerted = true, true
 		}
@@ -223,11 +224,11 @@ func (a *App) recordResult(ctx context.Context, id string, err error) {
 		return
 	}
 	if alert {
-		a.notifySystem(ctx, "VPSMeoW · "+name+" 异常", err.Error())
+		a.notifySystem(ctx, "⚠️ "+name+" 连接异常", fmt.Sprintf("连续 %d 次请求失败：%s\n恢复后会再通知", failures, err.Error()))
 	}
 	if recovered {
 		a.Log("info", id, "连接已恢复")
-		a.notifySystem(ctx, "VPSMeoW · "+name+" 恢复", "连接已恢复，监控正常运行。")
+		a.notifySystem(ctx, "✅ "+name+" 已恢复", "连接已恢复，监控正常运行。")
 	}
 }
 
@@ -240,6 +241,7 @@ func (a *App) Run(ctx context.Context) {
 	wg.Go(func() { a.runStock(ctx) })
 	wg.Go(func() { a.runCatalog(ctx) })
 	wg.Go(func() { a.runDigest(ctx) })
+	wg.Go(func() { a.runHealth(ctx) })
 	wg.Go(func() { a.runPrune(ctx) })
 	wg.Wait()
 }

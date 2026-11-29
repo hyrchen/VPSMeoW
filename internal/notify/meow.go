@@ -19,12 +19,34 @@ const meowBase = "https://api.chuckfang.com"
 // ErrRejected 表示 MeoW 明确拒绝该消息（如敏感词 403），重试无意义。
 var ErrRejected = errors.New("MeoW 拒绝消息")
 
+// MeoW 分类（category，最多 10 个字），App 内可按分类筛选。
+const (
+	CatStock    = "补货"
+	CatNodeSeek = "NodeSeek"
+	CatMeowBlog = "MeowVPS"
+	CatGWVPS    = "国外VPS测评"
+	CatDigest   = "简报"
+	CatSystem   = "系统"
+)
+
+// iconBase 为推送图标的公网地址。MeoW 从公网拉取图标，部署的服务器不一定可被访问，
+// 因此图标放在仓库 assets/icons 下，经 jsDelivr 提供。
+const iconBase = "https://cdn.jsdelivr.net/gh/hyrchen/VPSMeoW@main/assets/icons/"
+
+// 各类消息的图标（216×216 PNG）。
+var (
+	IconRestock = iconBase + "restock.png"
+	IconSoldout = iconBase + "soldout.png"
+	IconDigest  = iconBase + "digest.png"
+	IconSystem  = iconBase + "system.png"
+)
+
 type Message struct {
-	Group  string // MeoW 分组（URL 第二段），按来源区分
-	Title  string
-	Body   string
-	URL    string
-	ImgURL string
+	Category string
+	Title    string
+	Body     string
+	URL      string
+	ImgURL   string
 }
 
 type Meow struct {
@@ -40,8 +62,16 @@ func (m *Meow) Send(ctx context.Context, nickname string, msg Message) error {
 	if base == "" {
 		base = meowBase
 	}
-	endpoint := fmt.Sprintf("%s/%s/%s?msgType=text", base, url.PathEscape(nickname), url.PathEscape(msg.Group))
-	payload, _ := json.Marshal(map[string]string{"title": msg.Title, "msg": msg.Body, "url": msg.URL, "imgUrl": msg.ImgURL})
+	// 路径只放昵称；标题、分类等都放在 JSON 正文（正文字段优先于路径参数）。
+	endpoint := fmt.Sprintf("%s/%s?msgType=text", base, url.PathEscape(nickname))
+	body := map[string]string{"title": msg.Title, "msg": msg.Body, "category": msg.Category}
+	if msg.URL != "" {
+		body["url"] = msg.URL
+	}
+	if msg.ImgURL != "" {
+		body["imgUrl"] = msg.ImgURL
+	}
+	payload, _ := json.Marshal(body)
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))

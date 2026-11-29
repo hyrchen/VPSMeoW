@@ -22,7 +22,7 @@
 <header class="page-head">
   <div>
     <h1>简报</h1>
-    <p class="muted">{{if not .Cfg.AI.Ready}}AI 接口未配置，无法生成。<a href="/settings#ai">去配置</a>{{else if .NextDigest.IsZero}}未设置生成时间，只能手动生成。<a href="/settings#digest">设置时间</a>{{else}}下次自动生成：{{fmtFull .NextDigest}}。<a href="/settings#digest">修改时间与提示词</a>{{end}}</p>
+    <p class="muted">{{if not .Cfg.AI.Ready}}AI 接口未配置，无法生成。<a href="/settings#ai">去配置</a>{{else if .NextDigest.IsZero}}定时简报未开启，可以手动生成。<a href="/settings#digest">开启定时简报</a>{{else}}下次自动生成：{{fmtFull .NextDigest}}。<a href="/settings#digest">修改时间与提示词</a>{{end}}</p>
   </div>
   <div class="page-meta">
     <button hx-post="/digests/now" hx-target="next .result" {{if not .Cfg.AI.Ready}}disabled title="请先配置 AI 接口"{{end}}>立即生成</button><span class="result"></span>

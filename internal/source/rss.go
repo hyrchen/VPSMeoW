@@ -76,10 +76,11 @@ func fetchRSS(url string) func(ctx context.Context, c *http.Client) ([]Item, err
 }
 
 var NodeSeekFeed = &Feed{
-	ID:      "nodeseek",
-	Name:    "NodeSeek",
-	HomeURL: "https://www.nodeseek.com/",
-	IconURL: "https://nodeseek.cc/uploads/default/optimized/1X/47c7a8a16553966c7b7b52b85dda45bbceb42d1b_2_512x512.png",
+	ID:       "nodeseek",
+	Name:     "NodeSeek",
+	Category: "NodeSeek",
+	HomeURL:  "https://www.nodeseek.com/",
+	IconURL:  "https://nodeseek.cc/uploads/default/optimized/1X/47c7a8a16553966c7b7b52b85dda45bbceb42d1b_2_512x512.png",
 	Categories: map[string]string{
 		"daily": "日常", "tech": "技术", "info": "情报", "review": "测评", "trade": "交易", "carpool": "拼车",
 		"promo": "推广", "life": "生活", "dev": "Dev", "photo-share": "贴图", "expose": "曝光", "inner": "内版", "sandbox": "沙盒",
@@ -88,9 +89,11 @@ var NodeSeekFeed = &Feed{
 }
 
 var MeowBlogFeed = &Feed{
-	ID:      "meowblog",
-	Name:    "MeowVPS",
-	HomeURL: "https://meowvps.com/",
-	IconURL: "https://meowvps.com/favicon.ico",
+	ID:       "meowblog",
+	Name:     "MeowVPS",
+	Category: "MeowVPS",
+	HomeURL:  "https://meowvps.com/",
+	// MeoW 需要 PNG 图标，favicon.ico 无法显示。
+	IconURL: "https://meowvps.com/apple-touch-icon.png",
 	Fetch:   fetchRSS("https://meowvps.com/rss.xml"),
 }

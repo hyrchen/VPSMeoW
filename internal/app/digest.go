@@ -54,7 +54,7 @@ func nextDigestTime(times []string, after time.Time) time.Time {
 
 func (a *App) runDigest(ctx context.Context) {
 	for {
-		next := nextDigestTime(a.Config().Digest.Times, time.Now())
+		next := a.NextDigest()
 		wait := time.Hour // 未配置时间时定期醒来检查配置
 		if !next.IsZero() {
 			wait = time.Until(next)
@@ -138,10 +138,22 @@ func (a *App) GenerateDigest(ctx context.Context, trigger string) (*store.Digest
 	return d, nil
 }
 
+// digestTitle：定时生成的按时段叫早报 / 晚报，手动生成的叫简报。
+func digestTitle(d *store.Digest) string {
+	if d.Trigger != "schedule" {
+		return "📰 VPS 简报"
+	}
+	if d.CreatedAt.In(CST).Hour() < 12 {
+		return "📰 VPS 早报"
+	}
+	return "📰 VPS 晚报"
+}
+
 func (a *App) pushDigest(ctx context.Context, d *store.Digest) {
 	cfg := a.Config()
-	title := fmt.Sprintf("📰 VPS 简报 · %s", d.CreatedAt.In(CST).Format("01-02 15:04"))
-	err := a.Meow.Send(ctx, cfg.Meow.Nickname, notify.Message{Group: "简报", Title: title, Body: d.Content})
+	err := a.Meow.Send(ctx, cfg.Meow.Nickname, notify.Message{
+		Category: notify.CatDigest, Title: digestTitle(d), Body: d.Content, URL: "", ImgURL: notify.IconDigest,
+	})
 	status, msg := store.PushSent, ""
 	switch {
 	case err == nil:
@@ -259,7 +271,11 @@ func stockLines(events []*store.StockEvent) []string {
 	return out
 }
 
-// NextDigest 返回下一次定时汇总的时间；未配置时返回零值。
+// NextDigest 返回下一次定时汇总的时间；未启用或未配置时间时返回零值。
 func (a *App) NextDigest() time.Time {
-	return nextDigestTime(a.Config().Digest.Times, time.Now())
+	d := a.Config().Digest
+	if !d.Enabled {
+		return time.Time{}
+	}
+	return nextDigestTime(d.Times, time.Now())
 }

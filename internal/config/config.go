@@ -32,6 +32,10 @@ type Meow struct {
 	Nickname     string `json:"nickname"`
 	ShowLink     bool   `json:"show_link"`
 	NotifyErrors bool   `json:"notify_errors"`
+	// NotifyStartup：启动时推送一次状态。
+	NotifyStartup bool `json:"notify_startup"`
+	// HealthHours：定期自检推送间隔（小时），0 为关闭。
+	HealthHours int `json:"health_hours"`
 }
 
 // AI 只用于定时汇总，不再逐篇甄别。
@@ -45,7 +49,9 @@ type AI struct {
 
 // Digest 为定时综合汇总：在每天的固定时间把上次汇总以来各渠道的内容交给 AI 整理成一段文字。
 type Digest struct {
-	// Times：每天生成的时间（北京时间，HH:MM），为空表示不自动生成。
+	// Enabled：是否按时间自动生成；关闭时仍可手动生成。
+	Enabled bool `json:"enabled"`
+	// Times：每天生成的时间（北京时间，HH:MM）。
 	Times  []string `json:"times"`
 	Prompt string   `json:"prompt"`
 	// Push：生成后推送到 MeoW。
@@ -137,7 +143,7 @@ func (s Stock) EventMerchants() []string {
 
 func Defaults() *Config {
 	return &Config{
-		Meow:   Meow{NotifyErrors: true},
+		Meow:   Meow{NotifyErrors: true, NotifyStartup: true, HealthHours: 24},
 		AI:     AI{BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-chat", TimeoutSec: 60},
 		Digest: Digest{Times: []string{"09:00", "21:00"}, Prompt: DefaultDigestPrompt, Push: true, MaxItems: 120},
 		Feeds: map[string]Feed{
@@ -227,6 +233,9 @@ func migrateStock(data []byte, c *Config) {
 func (c *Config) Validate() error {
 	if strings.Contains(c.Meow.Nickname, "/") {
 		return fmt.Errorf("MeoW 昵称不能包含斜杠")
+	}
+	if c.Meow.HealthHours < 0 || c.Meow.HealthHours > 168 {
+		return fmt.Errorf("自检间隔必须在 0–168 小时之间")
 	}
 	if c.AI.TimeoutSec < 5 || c.AI.TimeoutSec > 300 {
 		return fmt.Errorf("AI 超时必须在 5–300 秒之间")

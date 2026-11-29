@@ -102,14 +102,25 @@ func (a *App) PollStock(ctx context.Context, wait int) error {
 		return a.resetStockBaseline(ctx, fmt.Sprintf("检测到事件序号回退（%d → %d），重新建立基线", cursor, resp.Next), scope)
 	}
 	cfg := a.Config()
+	var toPush []*store.StockEvent
+	queued := map[string]bool{} // 本批已排队推送补货的产品，用于批内冷却
 	for _, e := range resp.Events {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if err := a.handleStockEvent(ctx, cfg, e); err != nil {
+		rec, err := a.handleStockEvent(ctx, cfg, e, queued)
+		if err != nil {
 			return err
 		}
+		if rec != nil {
+			toPush = append(toPush, rec)
+			if rec.Type == "restock" {
+				queued[rec.ProductID] = true
+			}
+		}
 	}
+	// 一轮长轮询返回的事件一起推送，同一商家批量放货时可以合并成一条。
+	a.pushStockBatch(ctx, toPush)
 	a.updateStatus("stock", func(s *SourceStatus) {
 		s.LastNew = len(resp.Events)
 		s.LastTotal += len(resp.Events)
@@ -147,7 +158,9 @@ func eventQty(e source.StockEvent) *int64 {
 	return q
 }
 
-func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source.StockEvent) error {
+// handleStockEvent 记录事件并判断是否推送；需要推送的事件返回给调用方，由 pushStockBatch 统一发送。
+// queued 为本批已排队推送补货的产品：数据库里尚未标记已推送，冷却判断需要单独考虑。
+func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source.StockEvent, queued map[string]bool) (*store.StockEvent, error) {
 	p := e.Product
 	rec := &store.StockEvent{
 		Seq: e.Seq, Type: e.Type, TS: e.Time(), ProductID: e.ID, Merchant: e.Merchant, MerchantName: p.MerchantName,
@@ -165,10 +178,13 @@ func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source
 		// 断线续传时拿到的旧补货已无时效价值。
 		push, rec.MatchReason = false, m.Reason+"（已过期）"
 	}
+	if push && e.Type == "restock" && cfg.Stock.CooldownMin > 0 && queued[e.ID] {
+		push, rec.MatchReason = false, m.Reason+"（冷却中）"
+	}
 	if push && e.Type == "restock" && cfg.Stock.CooldownMin > 0 {
 		last, err := a.Store.LastStockPush(ctx, e.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !last.IsZero() && rec.TS.Sub(last) < time.Duration(cfg.Stock.CooldownMin)*time.Minute {
 			push, rec.MatchReason = false, m.Reason+"（冷却中）"
@@ -179,13 +195,13 @@ func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source
 	}
 	inserted, err := a.Store.InsertStockEvent(ctx, rec)
 	if err != nil || !inserted {
-		return err
+		return nil, err
 	}
 	a.Hub.Publish(Event{Kind: "stock", ID: rec.Seq})
-	if push {
-		a.pushStock(ctx, rec)
+	if !push {
+		return nil, nil
 	}
-	return nil
+	return rec, nil
 }
 
 func (a *App) retryPendingStock(ctx context.Context) {
@@ -198,61 +214,171 @@ func (a *App) retryPendingStock(ctx context.Context) {
 		return
 	}
 	stale := time.Duration(a.Config().Stock.StaleMin) * time.Minute
+	var retry []*store.StockEvent
 	for _, rec := range pending {
-		if ctx.Err() != nil {
-			return
-		}
 		if time.Since(rec.TS) > stale {
 			if err := a.Store.UpdateStockPush(ctx, rec.Seq, store.PushDropped, "超过时效："+rec.PushError); err != nil {
 				a.Log("error", "stock", err.Error())
 			}
 			continue
 		}
-		a.pushStock(ctx, rec)
+		retry = append(retry, rec)
 	}
+	a.pushStockBatch(ctx, retry)
 }
 
-func (a *App) pushStock(ctx context.Context, rec *store.StockEvent) {
+// mergeMin：同一商家、同一类型在一批事件里达到这个数量时合并成一条推送。
+const (
+	mergeMin   = 3
+	mergeShown = 5
+)
+
+// stockPush 是一条待发送的补货推送，可能包含多个事件。
+type stockPush struct {
+	events []*store.StockEvent
+}
+
+// planStockPushes 把一批待推送事件分组：关注的套餐始终单独推送；
+// 其余按（商家, 类型）归组，达到 mergeMin 个产品时合并为一条，否则逐条推送。
+func planStockPushes(recs []*store.StockEvent) []stockPush {
+	type key struct{ merchant, typ string }
+	var order []key
+	groups := map[key][]*store.StockEvent{}
+	var out []stockPush
+	for _, r := range recs {
+		if r.MatchReason == "关注产品" {
+			out = append(out, stockPush{events: []*store.StockEvent{r}})
+			continue
+		}
+		k := key{r.Merchant, r.Type}
+		if _, ok := groups[k]; !ok {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], r)
+	}
+	for _, k := range order {
+		g := groups[k]
+		// 同一产品在一批里重复出现时只保留最新一条用于展示，但全部事件都标记为已推送。
+		products := map[string]bool{}
+		for _, r := range g {
+			products[r.ProductID] = true
+		}
+		if len(products) >= mergeMin {
+			out = append(out, stockPush{events: g})
+			continue
+		}
+		for _, r := range g {
+			out = append(out, stockPush{events: []*store.StockEvent{r}})
+		}
+	}
+	return out
+}
+
+func (a *App) pushStockBatch(ctx context.Context, recs []*store.StockEvent) {
+	if len(recs) == 0 {
+		return
+	}
 	cfg := a.Config()
-	err := a.Meow.Send(ctx, cfg.Meow.Nickname, FormatStock(rec, cfg.Meow.ShowLink))
-	status, msg := store.PushSent, ""
-	switch {
-	case err == nil:
-		a.Log("info", "stock", fmt.Sprintf("推送成功 %s %s", rec.MerchantName, rec.Name))
-	case errors.Is(err, notify.ErrRejected):
-		status, msg = store.PushDropped, err.Error()
-		a.Log("warn", "stock", "推送丢弃 "+rec.Name+"，"+err.Error())
-	default:
-		status, msg = store.PushPending, err.Error()
-		a.Log("error", "stock", "推送失败 "+rec.Name+"，"+err.Error())
+	for _, p := range planStockPushes(recs) {
+		if ctx.Err() != nil {
+			return
+		}
+		var msg notify.Message
+		if len(p.events) == 1 {
+			msg = FormatStock(p.events[0], cfg.Meow.ShowLink)
+		} else {
+			msg = FormatStockGroup(p.events, cfg.Meow.ShowLink)
+		}
+		err := a.Meow.Send(ctx, cfg.Meow.Nickname, msg)
+		status, errMsg := store.PushSent, ""
+		switch {
+		case err == nil:
+			a.Log("info", "stock", "推送成功 "+msg.Title)
+		case errors.Is(err, notify.ErrRejected):
+			status, errMsg = store.PushDropped, err.Error()
+			a.Log("warn", "stock", "推送丢弃 "+msg.Title+"，"+err.Error())
+		default:
+			status, errMsg = store.PushPending, err.Error()
+			a.Log("error", "stock", "推送失败 "+msg.Title+"，"+err.Error())
+		}
+		for _, rec := range p.events {
+			if uerr := a.Store.UpdateStockPush(ctx, rec.Seq, status, errMsg); uerr != nil {
+				a.Log("error", "stock", uerr.Error())
+			}
+			a.Hub.Publish(Event{Kind: "stock", ID: rec.Seq})
+		}
 	}
-	if uerr := a.Store.UpdateStockPush(ctx, rec.Seq, status, msg); uerr != nil {
-		a.Log("error", "stock", uerr.Error())
-	}
-	a.Hub.Publish(Event{Kind: "stock", ID: rec.Seq})
 }
 
+// FormatStock 生成单个套餐的补货 / 售罄推送：
+// 标题“🟢 商家 补货｜套餐”，正文为配置，以及剩余数量 / 有货时长 / 是否关注。
 func FormatStock(rec *store.StockEvent, showLink bool) notify.Message {
-	icon, verb := "🟢", "补货"
+	icon, verb, img := "🟢", "补货", notify.IconRestock
 	if rec.Type == "soldout" {
-		icon, verb = "🔴", "售罄"
+		icon, verb, img = "🔴", "售罄", notify.IconSoldout
 	}
-	title := fmt.Sprintf("%s %s %s · %s", icon, verb, rec.MerchantName, rec.Name)
-	lines := []string{joinNonEmpty(" · ", "📦 "+rec.SpecText, rec.Line)}
+	title := fmt.Sprintf("%s %s %s｜%s", icon, rec.MerchantName, verb, rec.Name)
+	var lines []string
+	if rec.SpecText != "" {
+		lines = append(lines, rec.SpecText)
+	}
+	var extra []string
 	if rec.StockQty != nil {
-		lines = append(lines, fmt.Sprintf("🔢 剩余 %d", *rec.StockQty))
+		extra = append(extra, fmt.Sprintf("剩余 %d", *rec.StockQty))
 	}
-	if rec.InStockSec != nil {
-		lines = append(lines, "⏱ 本次有货 "+humanDuration(time.Duration(*rec.InStockSec)*time.Second))
+	if rec.Type == "soldout" && rec.InStockSec != nil {
+		extra = append(extra, "本次有货 "+humanDuration(time.Duration(*rec.InStockSec)*time.Second))
 	}
-	if rec.MatchReason != "" && rec.MatchReason != "订阅商家" {
-		lines = append(lines, "🎯 "+rec.MatchReason)
+	if rec.MatchReason == "关注产品" {
+		extra = append(extra, "★ 关注的套餐")
 	}
-	lines = append(lines, "🕒 "+rec.TS.In(CST).Format("01-02 15:04:05"))
+	if len(extra) > 0 {
+		lines = append(lines, strings.Join(extra, " · "))
+	}
+	if time.Since(rec.TS) > pushDelayNote {
+		lines = append(lines, "⏳ 延迟推送，发生于 "+rec.TS.In(CST).Format("01-02 15:04"))
+	}
 	if showLink && rec.URL != "" {
-		lines = append(lines, "🔗 "+rec.URL)
+		lines = append(lines, rec.URL)
 	}
-	return notify.Message{Group: "补货", Title: title, Body: strings.Join(lines, "\n"), URL: rec.URL}
+	return notify.Message{Category: notify.CatStock, Title: title, Body: strings.Join(lines, "\n"), URL: rec.URL, ImgURL: img}
+}
+
+// FormatStockGroup 把同一商家同一批的多个套餐合并为一条推送，最多列出 mergeShown 个。
+func FormatStockGroup(recs []*store.StockEvent, showLink bool) notify.Message {
+	// 每个产品取最后一条事件展示。
+	seen := map[string]int{}
+	var uniq []*store.StockEvent
+	for _, r := range recs {
+		if i, ok := seen[r.ProductID]; ok {
+			uniq[i] = r
+			continue
+		}
+		seen[r.ProductID] = len(uniq)
+		uniq = append(uniq, r)
+	}
+	first := uniq[0]
+	icon, verb, img := "🟢", "补货", notify.IconRestock
+	if first.Type == "soldout" {
+		icon, verb, img = "🔴", "售罄", notify.IconSoldout
+	}
+	title := fmt.Sprintf("%s %s %s %d 个套餐", icon, first.MerchantName, verb, len(uniq))
+	var lines []string
+	for i, r := range uniq {
+		if i == mergeShown {
+			lines = append(lines, fmt.Sprintf("……另有 %d 个", len(uniq)-mergeShown))
+			break
+		}
+		line := r.Name
+		if r.SpecText != "" {
+			line += " · " + r.SpecText
+		}
+		if showLink && r.URL != "" {
+			line += "\n" + r.URL
+		}
+		lines = append(lines, line)
+	}
+	return notify.Message{Category: notify.CatStock, Title: title, Body: strings.Join(lines, "\n"), URL: first.URL, ImgURL: img}
 }
 
 func humanDuration(d time.Duration) string {

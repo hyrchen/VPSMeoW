@@ -49,10 +49,12 @@ func ParseWP(data []byte) ([]Item, error) {
 }
 
 var GWVPSFeed = &Feed{
-	ID:      "gwvps",
-	Name:    "国外VPS测评",
-	HomeURL: "https://www.gwvpsceping.com/",
-	IconURL: "https://www.gwvpsceping.com/favicon.ico",
+	ID:       "gwvps",
+	Name:     "国外VPS测评",
+	Category: "国外VPS测评",
+	HomeURL:  "https://www.gwvpsceping.com/",
+	// 原站只有 32px favicon，推送用仓库内的高清图标。
+	IconURL: "https://cdn.jsdelivr.net/gh/hyrchen/VPSMeoW@main/assets/icons/gwvps.png",
 	Fetch: func(ctx context.Context, c *http.Client) ([]Item, error) {
 		body, err := get(ctx, c, gwvpsAPI, "application/json")
 		if err != nil {

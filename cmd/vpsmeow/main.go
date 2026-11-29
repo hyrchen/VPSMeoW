@@ -87,7 +87,7 @@ func run(addr, dataDir string) error {
 		}
 	}()
 
-	slog.Info("VPSMeoW 已启动", "addr", addr, "data", dataDir)
+	slog.Info("VPSMeoW 已启动", "version", app.Version, "addr", addr, "data", dataDir)
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		stop()
 		<-done

@@ -32,6 +32,8 @@ type Feed struct {
 	Name    string
 	HomeURL string
 	IconURL string
+	// Category 为 MeoW 推送分类（最多 10 个字）。
+	Category string
 	// Categories：版块 slug → 中文名，仅 NodeSeek 使用。
 	Categories map[string]string
 	Fetch      func(ctx context.Context, c *http.Client) ([]Item, error)

@@ -17,6 +17,8 @@
     <label>MeoW 昵称<input name="nickname" value="{{.Cfg.Meow.Nickname}}" placeholder="在 MeoW App 中查看"><small>留空则只在页面展示，不推送。</small></label>
     <label class="inline"><input type="checkbox" role="switch" name="show_link" {{if .Cfg.Meow.ShowLink}}checked{{end}}>正文附带可复制链接</label>
     <label class="inline"><input type="checkbox" role="switch" name="notify_errors" {{if .Cfg.Meow.NotifyErrors}}checked{{end}}>来源连续失败时推送告警与恢复通知</label>
+    <label class="inline"><input type="checkbox" role="switch" name="notify_startup" {{if .Cfg.Meow.NotifyStartup}}checked{{end}}>启动时推送状态</label>
+    <label>自检间隔（小时）<input name="health_hours" type="number" min="0" max="168" value="{{.Cfg.Meow.HealthHours}}"><small>定期推送一次各来源状态和版本更新提示，0 为关闭。</small></label>
     <div class="actions"><button type="submit">保存</button><button type="button" class="secondary" hx-post="/actions/test-push" hx-target="next .result">发送测试推送</button><span class="result"></span></div>
   </form>
 </section>
@@ -40,8 +42,9 @@
   <h2>定时简报</h2>
   <p class="muted small">在每天设定的时间，把上次简报以来各渠道命中的文章和补货事件交给 AI，按下面的提示词整理成一段文字。没有新内容时跳过，不调用 AI。</p>
   <form hx-post="/settings/digest" hx-target="find .result">
+    <label class="inline"><input type="checkbox" role="switch" name="enabled" {{if .Cfg.Digest.Enabled}}checked{{end}}>启用定时简报</label>
     <div class="grid2">
-      <label>生成时间<input name="times" value="{{join .Cfg.Digest.Times ", "}}" placeholder="09:00, 21:00"><small>北京时间，多个用逗号分隔；留空则只能手动生成。</small></label>
+      <label>生成时间<input name="times" value="{{join .Cfg.Digest.Times ", "}}" placeholder="09:00, 21:00"><small>北京时间，多个用逗号分隔。关闭定时简报时仍可手动生成。</small></label>
       <label>素材上限（条）<input name="max_items" type="number" min="10" max="500" value="{{.Cfg.Digest.MaxItems}}"><small>超出时保留最新的，避免提示过长。</small></label>
     </div>
     <label class="inline"><input type="checkbox" role="switch" name="push" {{if .Cfg.Digest.Push}}checked{{end}}>生成后推送到 MeoW</label>

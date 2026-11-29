@@ -513,6 +513,8 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		cfg.Meow.Nickname = strings.TrimSpace(r.FormValue("nickname"))
 		cfg.Meow.ShowLink = checked(r, "show_link")
 		cfg.Meow.NotifyErrors = checked(r, "notify_errors")
+		cfg.Meow.NotifyStartup = checked(r, "notify_startup")
+		cfg.Meow.HealthHours = pi("health_hours")
 	case "ai":
 		cfg.AI.Enabled = checked(r, "enabled")
 		cfg.AI.BaseURL = strings.TrimSpace(r.FormValue("base_url"))
@@ -532,6 +534,10 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		}
 		slices.Sort(times)
 		cfg.Digest.Times = slices.Compact(times)
+		cfg.Digest.Enabled = checked(r, "enabled")
+		if cfg.Digest.Enabled && len(cfg.Digest.Times) == 0 {
+			errs = append(errs, fmt.Errorf("启用定时简报时至少需要一个生成时间"))
+		}
 		cfg.Digest.Push = checked(r, "push")
 		cfg.Digest.MaxItems = pi("max_items")
 		cfg.Digest.Prompt = strings.TrimSpace(r.FormValue("prompt"))
