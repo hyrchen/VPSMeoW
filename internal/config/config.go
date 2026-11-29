@@ -109,14 +109,14 @@ func (r Rules) HasPositive() bool {
 	return len(r.Keywords)+len(r.Groups)+len(r.Regex)+len(r.Authors)+len(r.PushCategories) > 0
 }
 
-// ItemRule 为一条文章规则：作用于选定来源，条件满足时按 Push 推送或只进简报。
+// ItemRule 为一条文章规则：作用于选定来源，命中的文章都进入文章历史与简报，Push 决定是否另外单条推送。
 type ItemRule struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
 	// Sources 为作用的来源 ID，空表示全部来源。
 	Sources []string `json:"sources"`
-	// Push：命中后单条推送；false 时只进入文章历史与定时简报。
+	// Push：命中后另外单条推送到 MeoW；无论是否推送，命中内容都进入文章历史与定时简报。
 	Push bool `json:"push"`
 	// PassAll：跳过正向条件，来源的新文章全部命中（屏蔽词与版块过滤仍生效）。
 	PassAll bool  `json:"pass_all"`
@@ -210,8 +210,8 @@ func defaultItemRules() []ItemRule {
 		{ID: "ns-default", Name: "NodeSeek 补货与优惠", Enabled: true, Sources: []string{NodeSeek}, Push: true,
 			Match: Rules{Scope: "all", Keywords: []string{"补货", "库存", "上新", "新品", "黑五", "促销", "优惠"}}},
 		{ID: "mb-default", Name: "MeowVPS 全部文章", Enabled: true, Sources: []string{MeowBlog}, Push: true, PassAll: true, Match: Rules{Scope: "all"}},
-		// 国外VPS测评广告较多，默认只进简报、不单条推送。
-		{ID: "gw-default", Name: "国外VPS测评 只进简报", Enabled: true, Sources: []string{GWVPS}, PassAll: true, Match: Rules{Scope: "all"}},
+		// 国外VPS测评广告较多，默认不单条推送，只用于历史与简报。
+		{ID: "gw-default", Name: "国外VPS测评 全部文章（不推送）", Enabled: true, Sources: []string{GWVPS}, PassAll: true, Match: Rules{Scope: "all"}},
 	}
 }
 
@@ -285,7 +285,7 @@ type legacy struct {
 var feedNames = map[string]string{NodeSeek: "NodeSeek", MeowBlog: "MeowVPS", GWVPS: "国外VPS测评"}
 
 // migrateRules 把旧版配置转换为规则，升级后推送行为保持不变：
-//   - 每个来源的规则集变成一条只作用于该来源的文章规则；旧版不单条推送的来源，规则动作为“只进简报”。
+//   - 每个来源的规则集变成一条只作用于该来源的文章规则；旧版不单条推送的来源，规则不单条推送。
 //     旧版没有 push 字段（v0.2）时按旧语义推断：不用 AI 或开启了降级推送的来源原本会推送。
 //   - 每个订阅的商家变成一条整家规则；单独关注的套餐按商家合并成规则，已订阅整家的商家不再重复。
 //     v0.1 在开启推送时按 merchants 过滤，同样迁移为订阅。

@@ -178,7 +178,7 @@ func TestStockRuleCRUD(t *testing.T) {
 
 func TestItemRuleSave(t *testing.T) {
 	s, _, hx := testSession(t)
-	w := hx("/items/rules/new", url.Values{"name": {"黑五"}, "enabled": {"on"}, "action": {"digest"}, "sources": {"nodeseek", "gwvps"},
+	w := hx("/items/rules/new", url.Values{"name": {"黑五"}, "enabled": {"on"}, "sources": {"nodeseek", "gwvps"},
 		"scope": {"title"}, "keywords": {"黑五, 促销"}, "groups": {"家+人"}, "blocked": {"求购"}})
 	if w.Header().Get("HX-Redirect") != "/items" {
 		t.Fatalf("保存失败: %s", w.Body.String())

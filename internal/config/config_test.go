@@ -49,7 +49,7 @@ func TestMigrateV04(t *testing.T) {
 		t.Errorf("NodeSeek 规则迁移错误: %+v", ns)
 	}
 	if gw := c.ItemRules[2]; gw.Push || !gw.PassAll || !gw.AppliesTo(GWVPS) {
-		t.Errorf("不单条推送的来源应迁移为只进简报: %+v", gw)
+		t.Errorf("不单条推送的来源应迁移为不推送的规则: %+v", gw)
 	}
 	if c.Feeds[GWVPS].Enabled {
 		t.Error("来源开关应保留")

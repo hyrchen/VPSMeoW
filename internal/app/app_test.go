@@ -121,7 +121,7 @@ func TestPollFeedPushOff(t *testing.T) {
 	a, m := newTestApp(t)
 	ctx := context.Background()
 	cfg := a.Config().Clone()
-	cfg.ItemRules[0].Push = false // NodeSeek 默认规则改为只进简报
+	cfg.ItemRules[0].Push = false // NodeSeek 默认规则改为不单条推送
 	a.SaveConfig(ctx, cfg)
 	items := []source.Item{}
 	f := testFeed(&items)
@@ -131,7 +131,7 @@ func TestPollFeedPushOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.sent()) != 0 {
-		t.Fatal("只进简报的规则命中时不应推送")
+		t.Fatal("不单条推送的规则命中时不应推送")
 	}
 	list, _ := a.Store.ListItems(ctx, store.ItemQuery{Limit: 10})
 	if len(list) != 1 || list[0].Status != store.StatusMatched || !strings.Contains(list[0].RuleReason, "规则:NodeSeek 补货与优惠") {

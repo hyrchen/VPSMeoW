@@ -117,7 +117,7 @@ func (a *App) PollFeed(ctx context.Context, f *source.Feed) error {
 }
 
 // processItem 用全部文章规则匹配一篇新文章：命中且有规则要求推送时单条推送；
-// 只命中“只进简报”的规则时，命中内容只进入文章历史和定时简报。
+// 命中的规则都不推送时，命中内容只进入文章历史和定时简报。
 func (a *App) processItem(ctx context.Context, f *source.Feed, it source.Item, rec *store.Item) error {
 	cfg := a.Config()
 	m := filter.MatchRules(f.ID, it, cfg.ItemRules)

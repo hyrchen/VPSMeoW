@@ -81,7 +81,7 @@ func TestMatchRules(t *testing.T) {
 		t.Errorf("命中多条规则时应合并原因、任一要求推送即推送: %+v", m)
 	}
 	if m := MatchRules("nodeseek", it, rules[:1]); !m.Matched || m.Push {
-		t.Errorf("只进简报的规则命中时不推送: %+v", m)
+		t.Errorf("不单条推送的规则命中时不应推送: %+v", m)
 	}
 	if m := MatchRules("meowblog", it, rules[:1]); m.Matched {
 		t.Errorf("规则不作用于其他来源: %+v", m)

@@ -68,7 +68,7 @@
 <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
   <div class="space-y-1">
     <h1 class="text-2xl font-semibold tracking-tight">文章</h1>
-    <p class="text-sm text-muted-foreground">新文章命中任意一条启用的规则即为命中；其中有一条要求推送就推送，否则只进历史和简报。</p>
+    <p class="text-sm text-muted-foreground">新文章命中任意一条启用的规则，就会进入文章历史和简报；命中的规则里有一条开启了单条推送，还会推送到 MeoW。</p>
   </div>
   <a class="btn" href="/items/rules/new">{{template "icon" "plus"}}新建规则</a>
 </div>
@@ -84,7 +84,7 @@
       <p class="truncate">{{sourceNames .Sources}} · {{matchSummary .}}</p>
     </section>
     <aside class="gap-2">
-      <span class="badge" data-variant="{{if .Push}}primary{{else}}secondary{{end}}">{{if .Push}}推送{{else}}只进简报{{end}}</span>
+      <span class="badge" data-variant="{{if .Push}}primary{{else}}secondary{{end}}">{{if .Push}}单条推送{{else}}不推送{{end}}</span>
       <a class="btn" data-variant="ghost" data-size="icon-sm" href="/items/rules/{{.ID}}" aria-label="编辑「{{.Name}}」">{{template "icon" "pencil"}}</a>
       <button type="button" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="删除「{{.Name}}」" hx-post="/rules/item/{{.ID}}/delete" hx-target="closest .item" hx-swap="outerHTML" hx-confirm="删除规则「{{.Name}}」？">{{template "icon" "trash"}}</button>
     </aside>
@@ -126,14 +126,9 @@
   <div class="card">
     <header><h2>基本信息</h2></header>
     <section class="grid gap-5">
-      <div class="grid gap-5 sm:grid-cols-2">
-        <div class="field"><label for="r-name">名称</label><input type="text" id="r-name" name="name" value="{{$r.Name}}" required placeholder="如：NodeSeek 黑五"></div>
-        <div class="field"><label for="r-action">命中后</label><select id="r-action" name="action">
-          <option value="push" {{if $r.Push}}selected{{end}}>单条推送到 MeoW</option>
-          <option value="digest" {{if not $r.Push}}selected{{end}}>只进文章历史和简报</option>
-        </select></div>
-      </div>
+      <div class="field"><label for="r-name">名称</label><input type="text" id="r-name" name="name" value="{{$r.Name}}" required placeholder="如：NodeSeek 黑五"></div>
       {{template "switch-field" (dict "Name" "enabled" "Label" "启用" "On" $r.Enabled)}}
+      {{template "switch-field" (dict "Name" "push" "Label" "单条推送到 MeoW" "Desc" "命中的文章都会进入文章历史和简报；开启后还会逐条推送。" "On" $r.Push)}}
       <fieldset class="fieldset">
         <legend data-variant="label">来源</legend>
         <p class="-mt-2 text-sm text-muted-foreground">不选为全部来源。</p>

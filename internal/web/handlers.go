@@ -195,7 +195,7 @@ func (s *Server) itemRuleSave(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	rule := config.ItemRule{
-		Name: strings.TrimSpace(r.FormValue("name")), Enabled: checked(r, "enabled"), Push: r.FormValue("action") == "push",
+		Name: strings.TrimSpace(r.FormValue("name")), Enabled: checked(r, "enabled"), Push: checked(r, "push"),
 		Sources: r.Form["sources"], PassAll: checked(r, "pass_all"),
 		Match: config.Rules{
 			Scope: r.FormValue("scope"), Keywords: splitLines(r.FormValue("keywords")), Regex: splitRawLines(r.FormValue("regex")),
