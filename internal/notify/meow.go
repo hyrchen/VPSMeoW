@@ -33,12 +33,13 @@ const (
 // 因此图标放在仓库 assets/icons 下，经 jsDelivr 提供。
 const iconBase = "https://cdn.jsdelivr.net/gh/hyrchen/VPSMeoW@main/assets/icons/"
 
-// 各类消息的图标（216×216 PNG）。
+// 各类消息的图标（216×216 PNG）。MeoW 客户端按 URL 缓存图标，
+// 重绘图标后需递增 ?v= 版本号，否则客户端仍显示旧图。
 var (
 	IconRestock = iconBase + "restock.png"
 	IconSoldout = iconBase + "soldout.png"
 	IconDigest  = iconBase + "digest.png"
-	IconSystem  = iconBase + "system.png"
+	IconSystem  = iconBase + "system.png?v=2"
 )
 
 type Message struct {
