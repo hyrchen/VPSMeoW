@@ -8,7 +8,7 @@ func TestTemplatesParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"stock", "merchant", "watch", "events", "merchant-card", "product-table", "stock-table", "dash-stock", "settings", "dashboard", "items", "status"} {
+	for _, name := range []string{"stock", "merchant", "watch", "events", "merchant-card", "product-table", "stock-table", "dash-stock", "settings", "dashboard", "items", "status", "digests", "digest-rows"} {
 		if s.tmpl.Lookup(name) == nil {
 			t.Errorf("缺少模板 %s", name)
 		}

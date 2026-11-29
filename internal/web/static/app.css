@@ -259,6 +259,19 @@ button.sub-btn:hover { border-color: var(--vm-accent); color: var(--vm-accent); 
 button.sub-btn.on { background: var(--vm-accent-soft); color: var(--vm-accent); border-color: #f0c9ac; }
 button.sub-btn.large { padding: 0.5rem 1.1rem; font-size: 0.95rem; }
 
+/* 简报 */
+.digest-card { background: var(--vm-surface); border: 1px solid var(--vm-line); border-radius: var(--vm-radius); padding: 1rem 1.25rem; margin: 0 0 1rem; box-shadow: none; }
+.digest-card > header { background: none; border: 0; margin: 0 0 0.6rem; padding: 0; }
+/* 总览只显示简报前一部分，完整内容在简报页。 */
+.digest-card.clamp .digest-body { max-height: 15em; overflow: hidden; mask-image: linear-gradient(#000 75%, transparent); }
+.digest-card .sec-head { margin-bottom: 0.6rem; }
+.digest-card .sec-head small { font-weight: 400; margin-left: 0.4rem; }
+.digest-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; margin-bottom: 0.6rem; }
+/* AI 输出为纯文本，保留换行。 */
+.digest-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; font-size: 0.95rem; max-width: 80ch; }
+.dash-grid ~ .digest-card, .digest-hint { margin-bottom: 1.25rem; }
+.page-meta button { width: auto; margin: 0; }
+
 @media (max-width: 960px) {
   .dash-grid, .settings { grid-template-columns: 1fr; }
   .toc { position: static; flex-direction: row; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; }

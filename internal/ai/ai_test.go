@@ -1,23 +1,42 @@
 package ai
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
 
-func TestParseVerdict(t *testing.T) {
-	v, err := ParseVerdict("```json\n{\"relevant\":true,\"kind\":\"restock\",\"merchant\":\"DMIT\",\"summary\":\"补货\",\"score\":1.7,\"reason\":\"重要\"}\n```")
+	"github.com/hyrchen/VPSMeoW/internal/config"
+)
+
+func TestSummarize(t *testing.T) {
+	var got struct {
+		Messages []struct{ Role, Content string } `json:"messages"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer k" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		json.NewDecoder(r.Body).Decode(&got)
+		w.Write([]byte(`{"choices":[{"message":{"content":"  简报内容 \n"}}]}`))
+	}))
+	defer srv.Close()
+	c := &Client{HTTP: srv.Client()}
+	cfg := config.AI{BaseURL: srv.URL + "/", APIKey: "k", Model: "m", TimeoutSec: 5}
+	out, err := c.Summarize(context.Background(), cfg, "提示词", "素材")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !v.Relevant || v.Kind != "restock" || v.Score != 1 {
-		t.Errorf("解析或规范化错误: %+v", v)
+	if out != "简报内容" {
+		t.Errorf("输出 = %q", out)
 	}
-	v, err = ParseVerdict(`{"relevant":false,"kind":"weird","score":-1}`)
-	if err != nil {
-		t.Fatal(err)
+	if len(got.Messages) != 2 || got.Messages[0].Content != "提示词" || got.Messages[1].Content != "素材" {
+		t.Errorf("请求消息 = %+v", got.Messages)
 	}
-	if v.Kind != "other" || v.Score != 0 {
-		t.Errorf("未知分类应归为 other、分数应夹到 0: %+v", v)
-	}
-	if _, err := ParseVerdict("我觉得不错"); err == nil {
-		t.Error("非 JSON 输出应报错")
+	cfg.APIKey = "bad"
+	if _, err := c.Summarize(context.Background(), cfg, "p", "m"); err == nil {
+		t.Error("401 应报错")
 	}
 }

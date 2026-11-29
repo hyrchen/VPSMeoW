@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,7 +50,6 @@ type App struct {
 	cfg     *config.Config
 	status  map[string]*SourceStatus
 	wake    map[string]chan struct{}
-	aiMu    sync.Mutex
 	catalog catalogState
 }
 
@@ -84,6 +82,7 @@ func New(ctx context.Context, st *store.Store) (*App, error) {
 	a.status["stock"] = &SourceStatus{ID: "stock", Name: "StockPing"}
 	a.wake["stock"] = make(chan struct{}, 1)
 	a.wake["catalog"] = make(chan struct{}, 1)
+	a.wake["digest"] = make(chan struct{}, 1)
 	a.loadCatalog(ctx)
 	return a, nil
 }
@@ -129,6 +128,9 @@ func (a *App) SaveConfig(ctx context.Context, c *config.Config) error {
 	if !old.Stock.Enabled && c.Stock.Enabled {
 		a.Wake("catalog")
 	}
+	if !slices.Equal(old.Digest.Times, c.Digest.Times) {
+		a.Wake("digest")
+	}
 	return nil
 }
 
@@ -172,32 +174,6 @@ func (a *App) Log(level, scope, msg string) {
 	if err := a.Store.AddLog(context.Background(), level, scope, msg); err != nil {
 		slog.Error("日志写入失败", "err", err)
 	}
-}
-
-// ---- AI 每日用量 ----
-
-func aiUsageKey(now time.Time) string { return "ai_usage:" + now.In(CST).Format("2006-01-02") }
-
-// takeAIQuota 在未超出每日上限时占用一次额度。上限为 0 表示不限。
-func (a *App) takeAIQuota(ctx context.Context, limit int) (bool, error) {
-	a.aiMu.Lock()
-	defer a.aiMu.Unlock()
-	key := aiUsageKey(time.Now())
-	raw, _, err := a.Store.Get(ctx, key)
-	if err != nil {
-		return false, err
-	}
-	n, _ := strconv.Atoi(raw)
-	if limit > 0 && n >= limit {
-		return false, nil
-	}
-	return true, a.Store.Set(ctx, key, strconv.Itoa(n+1))
-}
-
-func (a *App) AIUsageToday(ctx context.Context) int {
-	raw, _, _ := a.Store.Get(ctx, aiUsageKey(time.Now()))
-	n, _ := strconv.Atoi(raw)
-	return n
 }
 
 // ---- 通知 ----
@@ -263,6 +239,7 @@ func (a *App) Run(ctx context.Context) {
 	}
 	wg.Go(func() { a.runStock(ctx) })
 	wg.Go(func() { a.runCatalog(ctx) })
+	wg.Go(func() { a.runDigest(ctx) })
 	wg.Go(func() { a.runPrune(ctx) })
 	wg.Wait()
 }

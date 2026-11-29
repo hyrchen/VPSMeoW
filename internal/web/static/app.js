@@ -103,6 +103,10 @@
       fetchHTML("/items/" + e.data).then(function (html) { applyItem(toElement(html)); });
     });
     es.addEventListener("stock", refreshStock);
+    // 新简报生成后，在总览和简报页直接刷新显示（简报一天几次，整页刷新足够简单）。
+    es.addEventListener("digest", function () {
+      if (location.pathname === "/" || location.pathname === "/digests") location.reload();
+    });
     var dot = document.getElementById("live-dot");
     es.onopen = function () { if (dot) { dot.dataset.state = "on"; dot.title = "实时连接正常"; } };
     es.onerror = function () { if (dot) { dot.dataset.state = "off"; dot.title = "实时连接断开，正在重连"; } };

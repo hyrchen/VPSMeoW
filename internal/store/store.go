@@ -103,7 +103,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("打开数据库失败: %w", err)
 	}
 	db.SetMaxOpenConns(1) // SQLite 单写；单连接最简单且无锁竞争
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + digestSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("初始化表结构失败: %w", err)
 	}
@@ -207,6 +207,7 @@ func (s *Store) Prune(ctx context.Context, itemDays, stockDays, logDays int) err
 		{`DELETE FROM items WHERE published < ? AND push_status NOT IN ('pending')`, []any{now.AddDate(0, 0, -itemDays).Unix()}},
 		{`DELETE FROM stock_events WHERE ts < ? AND push_status NOT IN ('pending')`, []any{now.AddDate(0, 0, -stockDays).Unix()}},
 		{`DELETE FROM logs WHERE ts < ?`, []any{now.AddDate(0, 0, -logDays).Unix()}},
+		{`DELETE FROM digests WHERE created_at < ?`, []any{now.AddDate(0, 0, -itemDays).Unix()}},
 		{`DELETE FROM sessions WHERE expires < ?`, []any{now.Unix()}},
 	}
 	for _, st := range stmts {

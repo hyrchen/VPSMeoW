@@ -3,7 +3,8 @@
 <div class="settings">
 <nav class="toc" aria-label="设置分区">
   <a href="#general">推送</a>
-  <a href="#ai">AI 甄别</a>
+  <a href="#ai">AI 接口</a>
+  <a href="#digest">定时简报</a>
   <a href="#stock">补货监控</a>
   {{range .Feeds}}<a href="#feed-{{.ID}}">{{.Name}}</a>{{end}}
   <a href="#account">账号</a>
@@ -13,10 +14,7 @@
 <section id="general" class="card">
   <h2>推送</h2>
   <form hx-post="/settings/general" hx-target="find .result">
-    <div class="grid2">
-      <label>MeoW 昵称<input name="nickname" value="{{.Cfg.Meow.Nickname}}" placeholder="在 MeoW App 中查看"><small>留空则只在页面展示，不推送。</small></label>
-      <label>推送阈值（0–1）<input name="push_threshold" type="number" min="0" max="1" step="0.05" value="{{num .Cfg.PushThreshold}}"><small>AI 评分 × 来源权重 ≥ 阈值才推送。</small></label>
-    </div>
+    <label>MeoW 昵称<input name="nickname" value="{{.Cfg.Meow.Nickname}}" placeholder="在 MeoW App 中查看"><small>留空则只在页面展示，不推送。</small></label>
     <label class="inline"><input type="checkbox" role="switch" name="show_link" {{if .Cfg.Meow.ShowLink}}checked{{end}}>正文附带可复制链接</label>
     <label class="inline"><input type="checkbox" role="switch" name="notify_errors" {{if .Cfg.Meow.NotifyErrors}}checked{{end}}>来源连续失败时推送告警与恢复通知</label>
     <div class="actions"><button type="submit">保存</button><button type="button" class="secondary" hx-post="/actions/test-push" hx-target="next .result">发送测试推送</button><span class="result"></span></div>
@@ -24,21 +22,31 @@
 </section>
 
 <section id="ai" class="card">
-  <h2>AI 甄别</h2>
-  <p class="muted small">兼容 OpenAI Chat Completions 接口（DeepSeek、OpenAI、硅基流动等）。AI 不可用时，按各来源的“降级推送”设置处理，标题带〔未甄别〕。</p>
+  <h2>AI 接口</h2>
+  <p class="muted small">只用于生成定时简报，兼容 OpenAI Chat Completions 接口（DeepSeek、OpenAI、硅基流动等）。每次简报调用一次。</p>
   <form hx-post="/settings/ai" hx-target="find .result">
     <label class="inline"><input type="checkbox" role="switch" name="enabled" {{if .Cfg.AI.Enabled}}checked{{end}}>启用 AI</label>
     <div class="grid2">
       <label>接口地址<input name="base_url" value="{{.Cfg.AI.BaseURL}}" placeholder="https://api.deepseek.com/v1"></label>
       <label>模型<input name="model" value="{{.Cfg.AI.Model}}" placeholder="deepseek-chat"></label>
       <label>API Key<input name="api_key" type="password" autocomplete="off" placeholder="{{if .Cfg.AI.APIKey}}已保存，留空不修改{{else}}sk-…{{end}}"></label>
-      <div class="grid2">
-        <label>每日上限<input name="daily_limit" type="number" min="0" value="{{.Cfg.AI.DailyLimit}}"><small>0 为不限</small></label>
-        <label>超时（秒）<input name="timeout_sec" type="number" min="5" max="300" value="{{.Cfg.AI.TimeoutSec}}"></label>
-      </div>
+      <label>超时（秒）<input name="timeout_sec" type="number" min="5" max="300" value="{{.Cfg.AI.TimeoutSec}}"><small>简报素材较多，建议 60 秒以上。</small></label>
     </div>
-    <label>额外关注点<textarea name="focus" rows="2" placeholder="例如：香港、日本 CN2 GIA、年付 20 美元以内、大流量">{{.Cfg.AI.Focus}}</textarea><small>拼入提示词，相关内容会适当加分。</small></label>
     <div class="actions"><button type="submit">保存</button><button type="button" class="secondary" hx-post="/actions/test-ai" hx-target="next .result">测试连接</button><span class="result"></span></div>
+  </form>
+</section>
+
+<section id="digest" class="card">
+  <h2>定时简报</h2>
+  <p class="muted small">在每天设定的时间，把上次简报以来各渠道命中的文章和补货事件交给 AI，按下面的提示词整理成一段文字。没有新内容时跳过，不调用 AI。</p>
+  <form hx-post="/settings/digest" hx-target="find .result">
+    <div class="grid2">
+      <label>生成时间<input name="times" value="{{join .Cfg.Digest.Times ", "}}" placeholder="09:00, 21:00"><small>北京时间，多个用逗号分隔；留空则只能手动生成。</small></label>
+      <label>素材上限（条）<input name="max_items" type="number" min="10" max="500" value="{{.Cfg.Digest.MaxItems}}"><small>超出时保留最新的，避免提示过长。</small></label>
+    </div>
+    <label class="inline"><input type="checkbox" role="switch" name="push" {{if .Cfg.Digest.Push}}checked{{end}}>生成后推送到 MeoW</label>
+    <label>提示词<textarea name="prompt" rows="12">{{.Cfg.Digest.Prompt}}</textarea><small>作为 system 提示词发送，素材作为用户消息附在后面。清空后保存会恢复默认提示词。</small></label>
+    <div class="actions"><button type="submit">保存</button><button type="button" class="secondary" hx-post="/digests/now" hx-target="next .result">立即生成一次</button><span class="result"></span></div>
   </form>
 </section>
 
@@ -62,13 +70,12 @@
   <form hx-post="/settings/{{.ID}}" hx-target="find .result">
     <div class="switches">
       <label class="inline"><input type="checkbox" role="switch" name="enabled" {{if $f.Enabled}}checked{{end}}>启用</label>
-      <label class="inline"><input type="checkbox" role="switch" name="use_ai" {{if $f.UseAI}}checked{{end}}>AI 甄别</label>
-      <label class="inline"><input type="checkbox" role="switch" name="degrade_push" {{if $f.DegradePush}}checked{{end}}>AI 不可用时降级推送</label>
+      <label class="inline"><input type="checkbox" role="switch" name="push" {{if $f.Push}}checked{{end}}>命中后单条推送</label>
       <label class="inline"><input type="checkbox" role="switch" name="pass_all" {{if $f.PassAll}}checked{{end}}>全部接收（跳过正向规则）</label>
     </div>
-    <div class="grid3">
+    <p class="muted small">关闭单条推送时，命中的内容仍会显示在信息流并进入定时简报。</p>
+    <div class="grid2">
       <label>轮询间隔（秒）<input name="interval_sec" type="number" min="5" value="{{$f.IntervalSec}}"></label>
-      <label>来源权重（0–1）<input name="weight" type="number" min="0" max="1" step="0.05" value="{{num $f.Weight}}"><small>不用 AI 时作为最终分数。</small></label>
       <label>匹配范围<select name="scope">
         <option value="all" {{if eq $f.Rules.Scope "all"}}selected{{end}}>标题 + 摘要</option>
         <option value="title" {{if eq $f.Rules.Scope "title"}}selected{{end}}>仅标题</option>
@@ -86,7 +93,7 @@
       </div>
       {{if .Categories}}
       <fieldset>
-        <legend>版块推送 <small class="muted">该版块的新帖直接命中</small></legend>
+        <legend>版块命中 <small class="muted">该版块的新帖直接视为命中</small></legend>
         <div class="chips">{{range $slug, $name := .Categories}}<label><input type="checkbox" name="push_categories" value="{{$slug}}" {{if contains $f.Rules.PushCategories $slug}}checked{{end}}>{{$name}}</label>{{end}}</div>
       </fieldset>
       <fieldset>

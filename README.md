@@ -1,7 +1,7 @@
 <div align="center">
   <img src="internal/web/static/favicon.svg" width="64" height="64" alt="">
   <h1>VPSMeoW</h1>
-  <p>VPS 补货、商家公告与博主文章的个人监控看板，AI 甄别后推送到 MeoW</p>
+  <p>VPS 补货、商家公告与博主文章的个人监控看板，推送到 MeoW，并由 AI 定时汇总成简报</p>
 </div>
 
 <p align="center">
@@ -13,18 +13,18 @@
 
 ## ✨ 能做什么
 
-VPSMeoW 是 [SeedMeow](https://github.com/hyrchen/SeedMeow) 的延续：把“盯论坛关键词”扩展成“盯 VPS 圈子里值得关注的一切”，并用 AI 过滤噪音。
+VPSMeoW 是 [SeedMeow](https://github.com/hyrchen/SeedMeow) 的延续：把“盯论坛关键词”扩展成“盯 VPS 圈子里值得关注的一切”，并由 AI 定时把各渠道的信息整理成一份简报。
 
 | 来源 | 获取方式 | 处理 |
 | --- | --- | --- |
 | [StockPing](https://stockping.meowvps.com/) 补货 | 目录每 30 分钟拉取一次；事件只对订阅/关注涉及的商家长轮询 | 订阅商家全店或关注单个套餐；冷却防刷屏；不经过 AI |
-| [NodeSeek](https://www.nodeseek.com/) | RSS | 规则集粗筛（关键词 / 组合词 / 正则 / 作者 / 版块 / 屏蔽词）→ AI 甄别 |
-| [MeowVPS 博客](https://meowvps.com/) | RSS | 全部接收，AI 生成摘要 |
-| [国外VPS测评](https://www.gwvpsceping.com/) | WordPress REST API | 全部接收，AI 甄别；默认权重低、不降级推送（广告较多） |
+| [NodeSeek](https://www.nodeseek.com/) | RSS | 规则集筛选（关键词 / 组合词 / 正则 / 作者 / 版块 / 屏蔽词），命中即推送 |
+| [MeowVPS 博客](https://meowvps.com/) | RSS | 全部接收并推送 |
+| [国外VPS测评](https://www.gwvpsceping.com/) | WordPress REST API | 全部接收，默认不单条推送、只进简报（广告较多） |
 
-- **AI 甄别**：兼容 OpenAI Chat Completions 接口（DeepSeek、OpenAI 等）。每篇输出是否相关、类型、商家、一句话摘要和 0–1 价值分；`价值分 × 来源权重 ≥ 推送阈值` 才推送。
-- **降级**：AI 未配置、超出每日上限或调用失败时，按来源设置降级推送，标题带〔未甄别〕。
-- **前端看板**：总览、信息流、补货（商家卡片墙 + 商家详情 + 我的关注 + 补货记录）、设置、运行状态，新内容通过 SSE 实时出现。同一商家 10 分钟内的补货/售罄折叠为一组，可展开查看每个产品的最新状态。
+- **定时简报**：每天在设定的时间（默认 09:00、21:00）把上次简报以来命中的文章和补货事件交给 AI，按可自定义的提示词整理成一段文字，推送到 MeoW 并保存在“简报”页。没有新内容时跳过，不调用 AI。兼容 OpenAI Chat Completions 接口（DeepSeek、OpenAI 等）。
+- **单条推送**：每个文章来源可单独开关；关闭后命中内容只进入信息流和简报。
+- **前端看板**：总览（含最新简报）、简报、信息流、补货（商家卡片墙 + 商家详情 + 我的关注 + 补货记录）、设置、运行状态，新内容通过 SSE 实时出现。同一商家 10 分钟内的补货/售罄折叠为一组，可展开查看每个产品的最新状态。
 - **可靠性**：首次启动只建立基线不刷历史；推送失败自动重试；来源连续失败告警、恢复通知；StockPing 断点续传，过期事件只记录不推送。
 
 ## 🚀 部署
@@ -48,7 +48,7 @@ docker run -d --name vpsmeow --restart unless-stopped -p 8080:8080 -v vpsmeow-da
 - **规则集**（NodeSeek 等文章来源）：关键词、组合词、正则、作者、版块推送之间是“或”关系；版块过滤与屏蔽词可否决所有命中。勾选“全部接收”时跳过正向规则，仍受屏蔽词约束。
 - **补货推送**：订阅商家的任一套餐补货、或单独关注的套餐补货时推送；售罄默认不推送，可在设置里开启。
 - **请求量**：商家与产品目录每 30 分钟各请求一次（约 70KB，缓存在数据库，重启不重新拉取）；事件接口只在有订阅或关注时才请求，且只带相关商家。订阅变化立即生效，新订阅的商家不回放历史。
-- **数据保留**：文章 30 天，库存事件与日志 7 天。
+- **数据保留**：文章与简报 30 天，库存事件与日志 7 天。
 
 ## 👨‍💻 本地开发
 
@@ -66,7 +66,7 @@ internal/
   store/            SQLite 持久化（modernc.org/sqlite，纯 Go）
   source/           NodeSeek / MeowVPS RSS、gwvps WordPress API、StockPing 客户端
   filter/           文章规则集与库存条件
-  ai/               OpenAI 兼容接口甄别
+  ai/               OpenAI 兼容接口（生成简报）
   notify/           MeoW 推送
   app/              采集调度、去重、推送重试、告警、SSE 广播
   web/              登录、页面（html/template + htmx + Pico.css）、SSE

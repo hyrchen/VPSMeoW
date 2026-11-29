@@ -17,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hyrchen/VPSMeoW/internal/ai"
 	"github.com/hyrchen/VPSMeoW/internal/app"
 	"github.com/hyrchen/VPSMeoW/internal/source"
 	"github.com/hyrchen/VPSMeoW/internal/store"
@@ -95,6 +94,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /actions/test-ai", auth(s.testAI))
 	mux.Handle("POST /actions/run/{id}", auth(s.runNow))
 	mux.Handle("POST /actions/password", auth(s.changePassword))
+	mux.Handle("GET /digests", auth(s.digestsPage))
+	mux.Handle("POST /digests/now", auth(s.digestNow))
 	mux.Handle("GET /status", auth(s.statusPage))
 	mux.Handle("GET /events", auth(s.sse))
 	return securityHeaders(mux)
@@ -403,7 +404,6 @@ var funcs = template.FuncMap{
 			return fmt.Sprintf("%d 天前", int(d.Hours()/24))
 		}
 	},
-	"kindName": func(k string) string { return ai.KindNames[k] },
 	"sourceName": func(id string) string {
 		if f := source.FeedByID(id); f != nil {
 			return f.Name
@@ -418,10 +418,8 @@ var funcs = template.FuncMap{
 		}
 		return cat
 	},
-	"pct":      func(v float64) string { return fmt.Sprintf("%.0f", v*100) },
-	"degraded": app.Degraded,
-	"join":     strings.Join,
-	"lines":    func(v []string) string { return strings.Join(v, "\n") },
+	"join":  strings.Join,
+	"lines": func(v []string) string { return strings.Join(v, "\n") },
 	"groupLines": func(v [][]string) string {
 		out := make([]string, len(v))
 		for i, g := range v {
@@ -445,7 +443,6 @@ var funcs = template.FuncMap{
 		}
 		return *p
 	},
-	"aiOK": func(st string) bool { return st == store.AIOK },
 	// lineLabel：部分商家的产品线只是内部编号（如 "28"、"pr"），对人无意义，不展示。
 	"lineLabel": func(line string) string {
 		if len([]rune(line)) <= 4 {

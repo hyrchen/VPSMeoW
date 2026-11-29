@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hyrchen/VPSMeoW/internal/ai"
-	"github.com/hyrchen/VPSMeoW/internal/config"
 	"github.com/hyrchen/VPSMeoW/internal/filter"
 	"github.com/hyrchen/VPSMeoW/internal/notify"
 	"github.com/hyrchen/VPSMeoW/internal/source"
@@ -118,7 +116,8 @@ func (a *App) PollFeed(ctx context.Context, f *source.Feed) error {
 	return nil
 }
 
-// processItem 对一条新文章执行规则、AI 与推送决策，写库后尝试推送。
+// processItem 对一条新文章执行规则，命中且来源开启单条推送时推送；
+// 未开启单条推送的命中内容只进入页面和定时汇总。
 func (a *App) processItem(ctx context.Context, f *source.Feed, it source.Item, rec *store.Item) error {
 	cfg := a.Config()
 	fc := cfg.Feeds[f.ID]
@@ -130,10 +129,8 @@ func (a *App) processItem(ctx context.Context, f *source.Feed, it source.Item, r
 		return err
 	}
 	rec.Status = store.StatusMatched
-
-	push := decide(ctx, a, cfg, fc, f, it, rec)
 	// 未配置昵称时只在页面展示，不进入待重试队列。
-	if push && cfg.Meow.Nickname != "" {
+	if fc.Push && cfg.Meow.Nickname != "" {
 		rec.PushStatus = store.PushPending
 	}
 	inserted, err := a.Store.InsertItem(ctx, rec)
@@ -145,47 +142,6 @@ func (a *App) processItem(ctx context.Context, f *source.Feed, it source.Item, r
 		a.pushItem(ctx, f, rec)
 	}
 	return nil
-}
-
-// decide 填充 AI 字段与最终分数，返回是否推送。
-// AI 不可用（未配置 / 超额 / 调用失败）时按来源的 DegradePush 降级。
-func decide(ctx context.Context, a *App, cfg *config.Config, fc config.Feed, f *source.Feed, it source.Item, rec *store.Item) bool {
-	if !fc.UseAI {
-		rec.Score = fc.Weight
-		return true
-	}
-	if !cfg.AI.Ready() {
-		rec.AIStatus = store.AIUnavailable
-		rec.AIError = "AI 未启用或配置不完整"
-		return fc.DegradePush
-	}
-	ok, err := a.takeAIQuota(ctx, cfg.AI.DailyLimit)
-	if err != nil || !ok {
-		rec.AIStatus = store.AIUnavailable
-		rec.AIError = "已达每日调用上限"
-		if err != nil {
-			rec.AIError = err.Error()
-		}
-		return fc.DegradePush
-	}
-	category := it.Category
-	if name, ok := f.Categories[category]; ok {
-		category = name
-	}
-	v, err := a.AI.Judge(ctx, cfg.AI, ai.Input{
-		SourceName: f.Name, Title: it.Title, Summary: it.Summary, Author: it.Author, Category: category, Published: it.Published,
-	})
-	if err != nil {
-		rec.AIStatus = store.AIError
-		rec.AIError = err.Error()
-		a.Log("warn", "ai", fmt.Sprintf("甄别失败，已降级：%s（%s）", it.Title, err))
-		return fc.DegradePush
-	}
-	rec.AIStatus = store.AIOK
-	rec.AIRelevant, rec.AIKind, rec.AIMerchant = v.Relevant, v.Kind, v.Merchant
-	rec.AISummary, rec.AIScore, rec.AIReason = v.Summary, v.Score, v.Reason
-	rec.Score = v.Score * fc.Weight
-	return v.Relevant && rec.Score >= cfg.PushThreshold
 }
 
 func (a *App) retryPendingItems(ctx context.Context, f *source.Feed) {
@@ -232,16 +188,7 @@ func (a *App) pushItem(ctx context.Context, f *source.Feed, rec *store.Item) {
 	a.Hub.Publish(Event{Kind: "item", ID: rec.ID})
 }
 
-// Degraded 表示需要 AI 但未经甄别。
-func Degraded(rec *store.Item) bool {
-	return rec.AIStatus == store.AIError || rec.AIStatus == store.AIUnavailable
-}
-
 func FormatItem(f *source.Feed, rec *store.Item, showLink bool) notify.Message {
-	title := rec.Title
-	if Degraded(rec) {
-		title = "〔未甄别〕" + title
-	}
 	var lines []string
 	head := "📌 " + f.Name
 	if rec.Category != "" {
@@ -255,9 +202,7 @@ func FormatItem(f *source.Feed, rec *store.Item, showLink bool) notify.Message {
 		head += " · 👤 " + rec.Author
 	}
 	lines = append(lines, head)
-	if rec.AIStatus == store.AIOK {
-		lines = append(lines, fmt.Sprintf("🤖 %s（%s · %.2f）", rec.AISummary, ai.KindNames[rec.AIKind], rec.Score))
-	} else {
+	if rec.Summary != "" {
 		lines = append(lines, "📝 "+source.Truncate(rec.Summary, 120))
 	}
 	if rec.RuleReason != "" && rec.RuleReason != "全部接收" {
@@ -267,5 +212,5 @@ func FormatItem(f *source.Feed, rec *store.Item, showLink bool) notify.Message {
 	if showLink && rec.Link != "" {
 		lines = append(lines, "🔗 "+rec.Link)
 	}
-	return notify.Message{Group: f.Name, Title: title, Body: strings.Join(lines, "\n"), URL: rec.Link, ImgURL: f.IconURL}
+	return notify.Message{Group: f.Name, Title: rec.Title, Body: strings.Join(lines, "\n"), URL: rec.Link, ImgURL: f.IconURL}
 }

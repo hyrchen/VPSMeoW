@@ -1,0 +1,111 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Digest 为一次定时综合汇总。
+type Digest struct {
+	ID          int64
+	CreatedAt   time.Time
+	PeriodStart time.Time
+	PeriodEnd   time.Time
+	ItemCount   int // 文章素材数
+	StockCount  int // 补货事件素材数
+	Content     string
+	Trigger     string // schedule | manual
+	PushStatus  string
+	PushError   string
+}
+
+const digestSchema = `
+CREATE TABLE IF NOT EXISTS digests (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at   INTEGER NOT NULL,
+  period_start INTEGER NOT NULL,
+  period_end   INTEGER NOT NULL,
+  item_count   INTEGER NOT NULL,
+  stock_count  INTEGER NOT NULL,
+  content      TEXT NOT NULL,
+  trigger      TEXT NOT NULL,
+  push_status  TEXT NOT NULL DEFAULT 'none',
+  push_error   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_digests_created ON digests(created_at DESC);
+`
+
+const digestCols = `id, created_at, period_start, period_end, item_count, stock_count, content, trigger, push_status, push_error`
+
+func scanDigest(row interface{ Scan(...any) error }) (*Digest, error) {
+	var d Digest
+	var c, ps, pe int64
+	if err := row.Scan(&d.ID, &c, &ps, &pe, &d.ItemCount, &d.StockCount, &d.Content, &d.Trigger, &d.PushStatus, &d.PushError); err != nil {
+		return nil, err
+	}
+	d.CreatedAt, d.PeriodStart, d.PeriodEnd = time.Unix(c, 0), time.Unix(ps, 0), time.Unix(pe, 0)
+	return &d, nil
+}
+
+func (s *Store) InsertDigest(ctx context.Context, d *Digest) error {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO digests(created_at, period_start, period_end, item_count, stock_count, content, trigger, push_status, push_error)
+VALUES(?,?,?,?,?,?,?,?,?)`, d.CreatedAt.Unix(), d.PeriodStart.Unix(), d.PeriodEnd.Unix(), d.ItemCount, d.StockCount, d.Content, d.Trigger, d.PushStatus, d.PushError)
+	if err != nil {
+		return fmt.Errorf("写入汇总失败: %w", err)
+	}
+	d.ID, _ = res.LastInsertId()
+	return nil
+}
+
+func (s *Store) UpdateDigestPush(ctx context.Context, id int64, status, pushErr string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE digests SET push_status = ?, push_error = ? WHERE id = ?`, status, pushErr, id)
+	return err
+}
+
+func (s *Store) ListDigests(ctx context.Context, before int64, limit int) ([]*Digest, error) {
+	q := `SELECT ` + digestCols + ` FROM digests`
+	args := []any{}
+	if before > 0 {
+		q += ` WHERE id < ?`
+		args = append(args, before)
+	}
+	q += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询汇总失败: %w", err)
+	}
+	defer rows.Close()
+	var out []*Digest
+	for rows.Next() {
+		d, err := scanDigest(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) LatestDigest(ctx context.Context) (*Digest, error) {
+	d, err := scanDigest(s.db.QueryRowContext(ctx, `SELECT `+digestCols+` FROM digests ORDER BY id DESC LIMIT 1`))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return d, err
+}
+
+// ItemsBetween 返回 (from, to] 内抓取到的命中文章（按发布时间正序），用作汇总素材。
+// 区间左开右闭：上次汇总的截止时间作为下次的起点，同一秒内的内容不会被重复或遗漏。
+func (s *Store) ItemsBetween(ctx context.Context, from, to time.Time) ([]*Item, error) {
+	return s.queryItems(ctx, `SELECT `+itemCols+` FROM items WHERE status = ? AND fetched > ? AND fetched <= ? ORDER BY published, id`,
+		StatusMatched, from.Unix(), to.Unix())
+}
+
+// StockBetween 返回 (from, to] 内的库存事件（按 seq 正序）。
+func (s *Store) StockBetween(ctx context.Context, from, to time.Time) ([]*StockEvent, error) {
+	return s.queryStock(ctx, `SELECT `+stockCols+` FROM stock_events WHERE ts > ? AND ts <= ? ORDER BY seq`, from.Unix(), to.Unix())
+}

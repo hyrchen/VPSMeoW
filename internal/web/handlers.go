@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hyrchen/VPSMeoW/internal/ai"
 	"github.com/hyrchen/VPSMeoW/internal/app"
 	"github.com/hyrchen/VPSMeoW/internal/config"
 	"github.com/hyrchen/VPSMeoW/internal/source"
@@ -47,11 +46,52 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	digest, err := s.App.Store.LatestDigest(ctx)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	cfg := s.App.Config()
 	s.render(w, "dashboard", page{Title: "总览", Active: "dashboard", Data: map[string]any{
 		"Counts": counts, "Items": items, "Stock": stock, "Statuses": s.App.Statuses(),
-		"AIUsage": s.App.AIUsageToday(ctx), "Cfg": cfg, "NeedSetup": cfg.Meow.Nickname == "",
+		"Digest": digest, "NextDigest": s.App.NextDigest(), "Cfg": cfg, "NeedSetup": cfg.Meow.Nickname == "",
 	}})
+}
+
+// ---- 汇总 ----
+
+func (s *Server) digestsPage(w http.ResponseWriter, r *http.Request) {
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	list, err := s.App.Store.ListDigests(r.Context(), before, 20)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	var next int64
+	if len(list) == 20 {
+		next = list[len(list)-1].ID
+	}
+	data := map[string]any{"Digests": list, "Next": next, "Cfg": s.App.Config(), "NextDigest": s.App.NextDigest()}
+	if before > 0 {
+		s.render(w, "digest-rows", data)
+		return
+	}
+	s.render(w, "digests", page{Title: "简报", Active: "digests", Data: data})
+}
+
+// digestNow 立即生成一次汇总。
+func (s *Server) digestNow(w http.ResponseWriter, r *http.Request) {
+	d, err := s.App.GenerateDigest(r.Context(), "manual")
+	if err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	if d == nil {
+		s.flash(w, true, "上次汇总以来没有新内容")
+		return
+	}
+	w.Header().Set("HX-Refresh", "true")
+	s.flash(w, true, "已生成")
 }
 
 // ---- 信息流 ----
@@ -60,7 +100,7 @@ func parseItemQuery(r *http.Request) store.ItemQuery {
 	q := r.URL.Query()
 	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
 	return store.ItemQuery{
-		Source: q.Get("source"), View: q.Get("view"), Kind: q.Get("kind"),
+		Source: q.Get("source"), View: q.Get("view"),
 		Q: strings.TrimSpace(q.Get("q")), Before: before, Limit: 30,
 	}
 }
@@ -85,7 +125,6 @@ func (s *Server) itemsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data["Feeds"] = source.Feeds
-	data["Kinds"] = ai.Kinds
 	s.render(w, "items", page{Title: "信息流", Active: "items", Data: data})
 }
 
@@ -474,7 +513,6 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		cfg.Meow.Nickname = strings.TrimSpace(r.FormValue("nickname"))
 		cfg.Meow.ShowLink = checked(r, "show_link")
 		cfg.Meow.NotifyErrors = checked(r, "notify_errors")
-		cfg.PushThreshold = pf("push_threshold")
 	case "ai":
 		cfg.AI.Enabled = checked(r, "enabled")
 		cfg.AI.BaseURL = strings.TrimSpace(r.FormValue("base_url"))
@@ -482,9 +520,24 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 			cfg.AI.APIKey = key // 留空表示不修改
 		}
 		cfg.AI.Model = strings.TrimSpace(r.FormValue("model"))
-		cfg.AI.DailyLimit = pi("daily_limit")
 		cfg.AI.TimeoutSec = pi("timeout_sec")
-		cfg.AI.Focus = strings.TrimSpace(r.FormValue("focus"))
+	case "digest":
+		var times []string
+		for _, t := range strings.FieldsFunc(r.FormValue("times"), func(r rune) bool { return r == ',' || r == '，' || r == ' ' || r == '\n' || r == '\r' }) {
+			if m, err := config.ParseClock(t); err != nil {
+				errs = append(errs, err)
+			} else {
+				times = append(times, fmt.Sprintf("%02d:%02d", m/60, m%60))
+			}
+		}
+		slices.Sort(times)
+		cfg.Digest.Times = slices.Compact(times)
+		cfg.Digest.Push = checked(r, "push")
+		cfg.Digest.MaxItems = pi("max_items")
+		cfg.Digest.Prompt = strings.TrimSpace(r.FormValue("prompt"))
+		if cfg.Digest.Prompt == "" {
+			cfg.Digest.Prompt = config.DefaultDigestPrompt // 清空即恢复默认
+		}
 	case "stock":
 		// 订阅与关注在补货页操作，这里只保存开关和时效参数。
 		st := &cfg.Stock
@@ -500,9 +553,7 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		f := cfg.Feeds[section]
 		f.Enabled = checked(r, "enabled")
 		f.IntervalSec = pi("interval_sec")
-		f.Weight = pf("weight")
-		f.UseAI = checked(r, "use_ai")
-		f.DegradePush = checked(r, "degrade_push")
+		f.Push = checked(r, "push")
 		f.PassAll = checked(r, "pass_all")
 		f.Rules = config.Rules{
 			Scope:          r.FormValue("scope"),
@@ -541,6 +592,12 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.App.Log("info", "web", "已保存设置："+section)
+	if section == "digest" {
+		if next := s.App.NextDigest(); !next.IsZero() {
+			s.flash(w, true, "已保存，下次生成 "+next.In(app.CST).Format("01-02 15:04"))
+			return
+		}
+	}
 	s.flash(w, true, "已保存")
 }
 
@@ -580,7 +637,7 @@ func (s *Server) statusPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, "status", page{Title: "运行状态", Active: "status", Data: map[string]any{
-		"Statuses": s.App.Statuses(), "Logs": logs, "AIUsage": s.App.AIUsageToday(r.Context()), "Cfg": s.App.Config(),
+		"Statuses": s.App.Statuses(), "Logs": logs, "Cfg": s.App.Config(),
 	}})
 }
 

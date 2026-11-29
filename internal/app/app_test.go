@@ -71,7 +71,7 @@ func testFeed(items *[]source.Item) *source.Feed {
 	}}
 }
 
-func TestPollFeedBaselineThenDegradedPush(t *testing.T) {
+func TestPollFeedBaselineThenPush(t *testing.T) {
 	a, m := newTestApp(t)
 	ctx := context.Background()
 	now := time.Now()
@@ -86,7 +86,7 @@ func TestPollFeedBaselineThenDegradedPush(t *testing.T) {
 		t.Fatal("基线阶段不应推送")
 	}
 
-	// AI 未启用 + DegradePush=true：命中规则的新帖降级推送，标题带〔未甄别〕。
+	// 规则命中的新帖直接推送，不经过 AI。
 	items = append(items,
 		source.Item{GUID: "2", Title: "DMIT 补货", Link: "l2", Published: now},
 		source.Item{GUID: "3", Title: "今天吃什么", Link: "l3", Published: now},
@@ -96,7 +96,7 @@ func TestPollFeedBaselineThenDegradedPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := m.sent()
-	if len(got) != 1 || got[0] != "〔未甄别〕DMIT 补货" {
+	if len(got) != 1 || got[0] != "DMIT 补货" {
 		t.Fatalf("推送结果 = %v", got)
 	}
 	list, _ := a.Store.ListItems(ctx, store.ItemQuery{View: "all", Limit: 10})
@@ -114,6 +114,30 @@ func TestPollFeedBaselineThenDegradedPush(t *testing.T) {
 	}
 	if len(m.sent()) != 1 {
 		t.Fatal("不应重复推送")
+	}
+}
+
+func TestPollFeedPushOff(t *testing.T) {
+	a, m := newTestApp(t)
+	ctx := context.Background()
+	cfg := a.Config().Clone()
+	fc := cfg.Feeds[config.NodeSeek]
+	fc.Push = false
+	cfg.Feeds[config.NodeSeek] = fc
+	a.SaveConfig(ctx, cfg)
+	items := []source.Item{}
+	f := testFeed(&items)
+	a.PollFeed(ctx, f)
+	items = []source.Item{{GUID: "x", Title: "DMIT 补货", Link: "lx", Published: time.Now()}}
+	if err := a.PollFeed(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.sent()) != 0 {
+		t.Fatal("关闭单条推送时不应推送")
+	}
+	list, _ := a.Store.ListItems(ctx, store.ItemQuery{Limit: 10})
+	if len(list) != 1 || list[0].Status != store.StatusMatched {
+		t.Fatalf("命中内容仍应入库供汇总使用: %+v", list)
 	}
 }
 
@@ -141,42 +165,77 @@ func TestPollFeedRetryPending(t *testing.T) {
 	}
 }
 
-func TestPollFeedWithAI(t *testing.T) {
+func TestGenerateDigest(t *testing.T) {
 	a, m := newTestApp(t)
 	ctx := context.Background()
+	var material, prompt string
 	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Messages []struct{ Content string } `json:"messages"`
 		}
 		json.NewDecoder(r.Body).Decode(&req)
-		score, kind := 0.9, "restock"
-		if strings.Contains(req.Messages[1].Content, "软文") {
-			score, kind = 0.1, "ad"
-		}
-		content, _ := json.Marshal(map[string]any{"relevant": kind != "ad", "kind": kind, "merchant": "DMIT", "summary": "摘要", "score": score, "reason": "r"})
-		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": string(content)}}}})
+		prompt, material = req.Messages[0].Content, req.Messages[1].Content
+		w.Write([]byte(`{"choices":[{"message":{"content":"今日简报正文"}}]}`))
 	}))
 	defer aiSrv.Close()
+
+	// AI 未配置时报错。
+	if _, err := a.GenerateDigest(ctx, "manual"); err == nil {
+		t.Fatal("AI 未配置时应报错")
+	}
 	cfg := a.Config().Clone()
-	cfg.AI = config.AI{Enabled: true, BaseURL: aiSrv.URL, APIKey: "k", Model: "m", TimeoutSec: 10, DailyLimit: 10}
+	cfg.AI = config.AI{Enabled: true, BaseURL: aiSrv.URL, APIKey: "k", Model: "m", TimeoutSec: 10}
+	cfg.Digest.Prompt = "我的提示词"
 	a.SaveConfig(ctx, cfg)
 
-	items := []source.Item{}
-	f := testFeed(&items)
-	a.PollFeed(ctx, f)
-	items = []source.Item{
-		{GUID: "a", Title: "DMIT 补货", Link: "la", Published: time.Now()},
-		{GUID: "b", Title: "补货 软文", Link: "lb", Published: time.Now()},
+	// 没有素材时不调用 AI。
+	if d, err := a.GenerateDigest(ctx, "manual"); err != nil || d != nil {
+		t.Fatalf("无素材应跳过: %v %v", d, err)
 	}
-	if err := a.PollFeed(ctx, f); err != nil {
-		t.Fatal(err)
+	// 模拟时间流逝：把上次汇总截止时间往前挪，避免与下面插入的素材落在同一秒。
+	a.Store.Set(ctx, digestLastKey, time.Now().Add(-time.Minute).Format(time.RFC3339))
+
+	now := time.Now().Add(-5 * time.Second)
+	a.Store.InsertItem(ctx, &store.Item{Source: config.NodeSeek, GUID: "g1", Title: "DMIT 黑五", Link: "https://x/1", Summary: "年付 39",
+		Category: "promo", Published: now, Fetched: now, Status: store.StatusMatched, AIStatus: store.AISkipped, PushStatus: store.PushNone})
+	a.Store.InsertItem(ctx, &store.Item{Source: config.NodeSeek, GUID: "g2", Title: "闲聊", Link: "https://x/2",
+		Published: now, Fetched: now, Status: store.StatusFiltered, AIStatus: store.AISkipped, PushStatus: store.PushNone})
+	sec := int64(90)
+	a.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 1, Type: "restock", TS: now, ProductID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", PushStatus: store.PushNone})
+	a.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 2, Type: "soldout", TS: now, ProductID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", InStockSec: &sec, PushStatus: store.PushNone})
+
+	d, err := a.GenerateDigest(ctx, "manual")
+	if err != nil || d == nil {
+		t.Fatalf("生成失败: %v", err)
 	}
-	got := m.sent()
-	if len(got) != 1 || got[0] != "DMIT 补货" {
-		t.Fatalf("应只推送高分文章，得到 %v", got)
+	if prompt != "我的提示词" || d.Content != "今日简报正文" || d.ItemCount != 1 || d.StockCount != 2 {
+		t.Errorf("汇总结果错误: prompt=%q %+v", prompt, d)
 	}
-	if a.AIUsageToday(ctx) != 2 {
-		t.Errorf("AI 调用计数 = %d", a.AIUsageToday(ctx))
+	if !strings.Contains(material, "DMIT 黑五") || strings.Contains(material, "闲聊") {
+		t.Errorf("素材应只含命中内容:\n%s", material)
+	}
+	if !strings.Contains(material, "LAX.Pro") || !strings.Contains(material, "补货 1 次，已售罄") {
+		t.Errorf("补货事件应按产品归并:\n%s", material)
+	}
+	if got := m.sent(); len(got) != 1 || !strings.Contains(got[0], "VPS 简报") {
+		t.Errorf("应推送汇总: %v", got)
+	}
+	// 再次生成：上次之后没有新内容。
+	if d, _ := a.GenerateDigest(ctx, "manual"); d != nil {
+		t.Error("没有新内容时不应重复生成")
+	}
+}
+
+func TestNextDigestTime(t *testing.T) {
+	base := time.Date(2026, 11, 29, 10, 0, 0, 0, CST)
+	if got := nextDigestTime([]string{"21:00", "09:00"}, base); !got.Equal(time.Date(2026, 11, 29, 21, 0, 0, 0, CST)) {
+		t.Errorf("下一次 = %v", got)
+	}
+	if got := nextDigestTime([]string{"09:00"}, base); !got.Equal(time.Date(2026, 11, 30, 9, 0, 0, 0, CST)) {
+		t.Errorf("应顺延到次日: %v", got)
+	}
+	if !nextDigestTime(nil, base).IsZero() {
+		t.Error("未配置时间应返回零值")
 	}
 }
 
