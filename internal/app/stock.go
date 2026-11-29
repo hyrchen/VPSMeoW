@@ -103,11 +103,21 @@ func (a *App) resetStockBaseline(ctx context.Context, reason string) error {
 	return nil
 }
 
+// eventQty 返回可信的剩余数量。事件里的 product 是抓取时的快照，stock_qty 会落后于
+// 事件类型（实测补货事件带 0、售罄事件带 1），因此：售罄不显示数量，补货只保留正数。
+func eventQty(e source.StockEvent) *int64 {
+	q := e.Product.StockQty
+	if e.Type != "restock" || q == nil || *q <= 0 {
+		return nil
+	}
+	return q
+}
+
 func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source.StockEvent) error {
 	p := e.Product
 	rec := &store.StockEvent{
 		Seq: e.Seq, Type: e.Type, TS: e.Time(), ProductID: e.ID, Merchant: e.Merchant, MerchantName: p.MerchantName,
-		Line: p.Line, Name: p.Name, SpecText: p.SpecText, URL: p.URL, StockQty: p.StockQty, InStockSec: e.InStockSeconds,
+		Line: p.Line, Name: p.Name, SpecText: p.SpecText, URL: p.URL, StockQty: eventQty(e), InStockSec: e.InStockSeconds,
 		PushStatus: store.PushNone,
 	}
 	if rec.TS.IsZero() {

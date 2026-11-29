@@ -256,6 +256,27 @@ func TestPollStock(t *testing.T) {
 	}
 }
 
+func TestEventQty(t *testing.T) {
+	n := func(v int64) *int64 { return &v }
+	cases := []struct {
+		typ  string
+		qty  *int64
+		want *int64
+	}{
+		{"restock", n(3), n(3)},
+		{"restock", n(0), nil}, // 快照落后：补货却带 0
+		{"restock", nil, nil},
+		{"soldout", n(1), nil}, // 快照落后：售罄却带 1
+	}
+	for _, c := range cases {
+		e := source.StockEvent{Type: c.typ, Product: source.Product{StockQty: c.qty}}
+		got := eventQty(e)
+		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
+			t.Errorf("%s qty=%v → %v，期望 %v", c.typ, c.qty, got, c.want)
+		}
+	}
+}
+
 func TestRecordResultAlertsOnSecondFailure(t *testing.T) {
 	a, m := newTestApp(t)
 	ctx := context.Background()
