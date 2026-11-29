@@ -1,0 +1,80 @@
+/*
+  VPSMeoW 网页样式源文件（Tailwind CSS v4 + Basecoat，shadcn/ui 设计体系）。
+  修改后重新生成 internal/web/static/app.css：
+    tailwindcss -i internal/web/ui/app.css -o internal/web/static/app.css --minify
+  （独立版 CLI，无需 Node：https://github.com/tailwindlabs/tailwindcss/releases，版本见 README）
+  生成结果随代码提交，构建镜像不需要 Tailwind。
+*/
+@import "tailwindcss";
+@import "./basecoat/basecoat-vega.css";
+
+/* 只扫描模板与前端脚本，生成实际用到的工具类。 */
+@source not "./basecoat";
+@source "../templates";
+@source "../static/app.js";
+
+/* 深色模式：跟随 html.dark（由 app.js 按系统偏好或用户选择设置）。 */
+@custom-variant dark (&:is(html.dark *));
+
+/* 品牌主题：沿用图标的暖橙作为主色，其余为 shadcn 中性色。 */
+:root {
+  --radius: 0.625rem;
+  --primary: oklch(0.553 0.195 38.4);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.553 0.195 38.4 / 0.5);
+  --success: oklch(0.48 0.13 150.07);
+  --warning: oklch(0.666 0.157 58.32);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+.dark {
+  --primary: oklch(0.705 0.187 47.6);
+  --primary-foreground: oklch(0.2 0.02 40);
+  --ring: oklch(0.705 0.187 47.6 / 0.5);
+  --success: oklch(0.723 0.192 149.58);
+  --warning: oklch(0.795 0.162 70.08);
+}
+@theme inline {
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --font-sans: var(--font-sans);
+}
+
+@layer base {
+  body { @apply bg-background text-foreground antialiased; }
+  /* AI 简报为纯文本，保留换行。 */
+  .prose-plain { @apply whitespace-pre-wrap break-words leading-7; }
+}
+
+@layer components {
+  /* 表单里的下拉框占满宽度，与输入框对齐（Basecoat 默认 w-fit）。 */
+  .field > select { @apply w-full; }
+  /* legend 在不同浏览器里会脱离文档流，统一成普通块级标题，避免和下面的说明重叠。 */
+  .fieldset > legend { @apply float-left mb-1 w-full text-sm font-medium; }
+  .fieldset > legend + * { @apply clear-both; }
+  /* 手机上输入控件至少 16px，避免 iOS 聚焦时自动放大页面。 */
+  @media (width < 48rem) { .field > textarea, .field > input, .input, .select { font-size: 1rem !important; } }
+
+  /* 顶部导航链接 */
+  .nav-link { @apply shrink-0 rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-foreground; }
+  .nav-link[aria-current='page'] { @apply bg-accent text-foreground; }
+
+  /* 状态点 */
+  .dot { @apply inline-block size-2 shrink-0 rounded-full bg-muted-foreground/40; }
+  .dot[data-state='ok'] { @apply bg-success; }
+  .dot[data-state='bad'] { @apply bg-destructive; }
+
+  /* 补货 / 售罄标签与推送状态，用于 badge 的语义变体 */
+  .badge[data-variant='success'] { @apply bg-success/10 text-success; }
+  .badge[data-variant='warning'] { @apply bg-warning/15 text-warning; }
+
+  /* 多选标签：选中时用主色描边与浅底，比 Basecoat 默认的灰底更容易分辨。 */
+  .btn.chip:has(> input:checked) { @apply border-primary/40 bg-primary/10 text-primary hover:bg-primary/15 dark:bg-primary/15; }
+
+  /* htmx 请求进行中：按钮半透明且不可重复点击 */
+  .htmx-request.btn, .htmx-request .btn[type='submit'] { @apply pointer-events-none opacity-60; }
+
+  /* 新插入的文章短暂高亮 */
+  .flash-new { animation: flash-new 2.4s ease-out; }
+  @keyframes flash-new { from { background-color: color-mix(in oklab, var(--color-primary) 12%, transparent); } }
+  @media (prefers-reduced-motion: reduce) { .flash-new { animation: none; } }
+}

@@ -1,34 +1,54 @@
 {{define "head"}}<!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · VPSMeoW</title>
 <link rel="icon" href="{{asset "favicon.svg"}}" type="image/svg+xml">
-<link rel="stylesheet" href="{{asset "pico.min.css"}}">
+{{template "theme-boot"}}
 <link rel="stylesheet" href="{{asset "app.css"}}">
+<script src="{{asset "vendor/basecoat.min.js"}}" defer></script>
+<script src="{{asset "vendor/dropdown-menu.min.js"}}" defer></script>
+<script src="{{asset "vendor/toast.min.js"}}" defer></script>
 <script src="{{asset "htmx.min.js"}}" defer></script>
 <script src="{{asset "app.js"}}" defer></script>
 </head>
-<body>
-<header class="topbar">
-  <nav class="container">
-    <a class="brand" href="/"><img src="{{asset "favicon.svg"}}" alt="" width="22" height="22">VPSMeoW</a>
-    <ul class="nav-links">
-      <li><a href="/" {{if eq .Active "dashboard"}}aria-current="page"{{end}}>总览</a></li>
-      <li><a href="/digests" {{if eq .Active "digests"}}aria-current="page"{{end}}>简报</a></li>
-      <li><a href="/items" {{if eq .Active "items"}}aria-current="page"{{end}}>信息流</a></li>
-      <li><a href="/stock" {{if eq .Active "stock"}}aria-current="page"{{end}}>补货</a></li>
-      <li><a href="/settings" {{if eq .Active "settings"}}aria-current="page"{{end}}>设置</a></li>
-      <li><a href="/status" {{if eq .Active "status"}}aria-current="page"{{end}}>运行状态</a></li>
-    </ul>
-    <div class="nav-right">
-      <span id="live-dot" class="live-dot" data-state="off" title="实时连接状态"><i></i>实时</span>
-      <button class="link" hx-post="/logout">退出</button>
+<body class="min-h-screen">
+<header class="sticky top-0 z-40 border-b bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/70">
+  <div class="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4 sm:gap-6 sm:px-6">
+    <a class="flex shrink-0 items-center gap-2 font-semibold" href="/"><img src="{{asset "favicon.svg"}}" alt="" class="size-6"><span class="max-sm:hidden">VPSMeoW</span></a>
+    <nav class="flex min-w-0 items-center gap-1 overflow-x-auto" aria-label="主导航">
+      <a class="nav-link" href="/" {{if eq .Active "dashboard"}}aria-current="page"{{end}}>总览</a>
+      <a class="nav-link" href="/digests" {{if eq .Active "digests"}}aria-current="page"{{end}}>简报</a>
+      <a class="nav-link" href="/items" {{if eq .Active "items"}}aria-current="page"{{end}}>文章</a>
+      <a class="nav-link" href="/stock" {{if eq .Active "stock"}}aria-current="page"{{end}}>补货</a>
+    </nav>
+    <div class="ms-auto dropdown-menu" id="user-menu">
+      <button type="button" id="user-menu-trigger" aria-haspopup="menu" aria-controls="user-menu-menu" aria-expanded="false" class="btn" data-variant="ghost" data-size="sm">
+        <span class="avatar" data-size="sm"><span class="bg-primary/10 font-semibold text-primary">{{initial .User}}</span></span>
+        <span class="hidden max-w-32 truncate sm:inline">{{.User}}</span>
+        {{template "icon" "chevron-down"}}
+      </button>
+      <div id="user-menu-popover" data-popover aria-hidden="true" data-align="end" class="min-w-52">
+        <div role="menu" id="user-menu-menu" aria-labelledby="user-menu-trigger">
+          <div role="heading">{{.User}}</div>
+          <div role="menuitem" data-open="dlg-push">{{template "icon" "bell"}}推送设置</div>
+          <div role="menuitem" data-open="dlg-account">{{template "icon" "key"}}修改账号密码</div>
+          <hr role="separator">
+          <div role="heading">外观</div>
+          <div role="menuitemradio" data-theme-set="system">{{template "icon" "monitor"}}跟随系统</div>
+          <div role="menuitemradio" data-theme-set="light">{{template "icon" "sun"}}浅色</div>
+          <div role="menuitemradio" data-theme-set="dark">{{template "icon" "moon"}}深色</div>
+          <hr role="separator">
+          <div role="menuitem" hx-post="/logout" data-variant="destructive">{{template "icon" "log-out"}}退出登录</div>
+        </div>
+      </div>
     </div>
-  </nav>
+  </div>
 </header>
-<main class="container">
+{{template "dialogs" .}}
+<ol id="toaster" class="toaster" role="list" aria-label="通知"></ol>
+<main class="mx-auto max-w-6xl px-4 pt-6 pb-16 sm:px-6">
 {{end}}
 
 {{define "foot"}}
@@ -37,29 +57,131 @@
 </html>
 {{end}}
 
-{{define "flash"}}<span class="flash {{if .OK}}ok{{else}}err{{end}}" role="status">{{.Msg}}</span>{{end}}
+{{/* 在样式加载前决定深浅色，避免闪烁。偏好存在 localStorage：light / dark，缺省跟随系统。 */}}
+{{define "theme-boot"}}<script>(function(){try{var t=localStorage.getItem("theme");var d=t==="dark"||(t!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.classList.toggle("dark",d)}catch(e){}})()</script>{{end}}
+
+{{/* 页面标题区：标题、说明与右侧操作。 */}}
+{{define "page-title"}}
+<div class="mb-6 flex flex-wrap items-end justify-between gap-4">
+  <div class="space-y-1">
+    <h1 class="text-2xl font-semibold tracking-tight">{{.Title}}</h1>
+    {{with .Desc}}<p class="text-sm text-muted-foreground">{{.}}</p>{{end}}
+  </div>
+</div>
+{{end}}
+
+{{/* 页面内子导航（文章、补货、简报共用），参数：当前子页与链接表。 */}}
+{{define "subnav"}}
+<nav class="mb-6 inline-flex h-9 items-center rounded-lg bg-muted p-[3px] text-muted-foreground" aria-label="子页面">
+  {{range .}}<a href="{{index . 0}}" class="inline-flex h-full items-center rounded-md px-3 text-sm font-medium transition-colors hover:text-foreground aria-[current=page]:bg-background aria-[current=page]:text-foreground aria-[current=page]:shadow-sm dark:aria-[current=page]:bg-input/30" {{if index . 2}}aria-current="page"{{end}}>{{index . 1}}</a>{{end}}
+</nav>
+{{end}}
+{{define "digests-nav"}}{{template "subnav" (tabs "/digests" "历史" (eq . "history") "/digests/settings" "接口与生成设置" (eq . "settings"))}}{{end}}
+{{define "items-nav"}}{{template "subnav" (tabs "/items" "规则" (eq . "rules") "/items/history" "历史" (eq . "history"))}}{{end}}
+{{define "stock-nav"}}{{template "subnav" (tabs "/stock" "规则" (eq . "rules") "/stock/history" "历史" (eq . "history"))}}{{end}}
+
+{{/* 用户菜单里的两个弹框：推送设置与修改账号密码。 */}}
+{{define "dialogs"}}
+<dialog id="dlg-push" class="dialog w-full sm:max-w-lg" aria-labelledby="dlg-push-title" aria-describedby="dlg-push-desc">
+  <div>
+    <header>
+      <h2 id="dlg-push-title">推送设置</h2>
+      <p id="dlg-push-desc">通过 MeoW App 接收推送。留空昵称则只在网页上显示。</p>
+    </header>
+    <section>
+      <form id="form-push" class="form grid gap-5" hx-post="/settings/general" hx-swap="none">
+        <div class="field">
+          <label for="f-nickname">MeoW 昵称</label>
+          <input type="text" id="f-nickname" name="nickname" value="{{.Cfg.Meow.Nickname}}" placeholder="在 MeoW App 中查看">
+        </div>
+        {{template "switch-field" (dict "Name" "show_link" "Label" "正文附带可复制链接" "On" .Cfg.Meow.ShowLink)}}
+        {{template "switch-field" (dict "Name" "notify_errors" "Label" "来源连续失败时推送告警与恢复通知" "On" .Cfg.Meow.NotifyErrors)}}
+        {{template "switch-field" (dict "Name" "notify_startup" "Label" "启动时推送状态" "On" .Cfg.Meow.NotifyStartup)}}
+        <div class="field">
+          <label for="f-health">自检间隔（小时）</label>
+          <input type="number" id="f-health" name="health_hours" min="0" max="168" value="{{.Cfg.Meow.HealthHours}}">
+          <p>定期推送一次各来源状态和版本更新提示，0 为关闭。</p>
+        </div>
+      </form>
+    </section>
+    <footer>
+      <button type="button" class="btn" data-variant="outline" hx-post="/actions/test-push" hx-swap="none">发送测试推送</button>
+      <button type="submit" form="form-push" class="btn">保存</button>
+    </footer>
+    <button type="button" aria-label="关闭" onclick="this.closest('dialog').close()">{{template "icon" "x"}}</button>
+  </div>
+</dialog>
+<dialog id="dlg-account" class="dialog w-full sm:max-w-md" aria-labelledby="dlg-account-title" aria-describedby="dlg-account-desc">
+  <div>
+    <header>
+      <h2 id="dlg-account-title">修改账号密码</h2>
+      <p id="dlg-account-desc">保存后其他设备上的登录会失效。</p>
+    </header>
+    <section>
+      <form id="form-account" class="form grid gap-5" hx-post="/actions/password" hx-swap="none">
+        <div class="field"><label for="f-user">用户名</label><input type="text" id="f-user" name="username" value="{{.User}}" autocomplete="username" required></div>
+        <div class="field"><label for="f-cur">当前密码</label><input type="password" id="f-cur" name="current" autocomplete="current-password" required></div>
+        <div class="field"><label for="f-new">新密码</label><input type="password" id="f-new" name="password" autocomplete="new-password" required></div>
+        <div class="field"><label for="f-new2">确认新密码</label><input type="password" id="f-new2" name="password2" autocomplete="new-password" required></div>
+      </form>
+    </section>
+    <footer>
+      <button type="button" class="btn" data-variant="outline" onclick="this.closest('dialog').close()">取消</button>
+      <button type="submit" form="form-account" class="btn">保存</button>
+    </footer>
+    <button type="button" aria-label="关闭" onclick="this.closest('dialog').close()">{{template "icon" "x"}}</button>
+  </div>
+</dialog>
+{{end}}
+
+{{/* 开关字段：左侧说明，右侧开关。参数：Name Label On [Desc]。 */}}
+{{define "switch-field"}}
+<label class="flex items-center justify-between gap-4 text-sm">
+  <span class="grid gap-0.5"><span class="font-medium">{{.Label}}</span>{{with .Desc}}<span class="text-muted-foreground">{{.}}</span>{{end}}</span>
+  <input type="checkbox" role="switch" class="input" name="{{.Name}}" {{if .On}}checked{{end}}>
+</label>
+{{end}}
+
+{{/* 操作结果：htmx 请求收到后由 app.js 转成 toast。 */}}
+{{define "flash"}}<span data-flash="{{if .OK}}success{{else}}error{{end}}">{{.Msg}}</span>{{end}}
+
+{{define "rule-toggle"}}<input type="checkbox" role="switch" class="input" aria-label="启用规则" {{if .On}}checked{{end}} hx-post="/rules/{{.Kind}}/{{.ID}}/toggle" hx-swap="outerHTML" hx-trigger="change">{{end}}
 
 {{define "auth"}}<!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{if .Setup}}初始化{{else}}登录{{end}} · VPSMeoW</title>
 <link rel="icon" href="{{asset "favicon.svg"}}" type="image/svg+xml">
-<link rel="stylesheet" href="{{asset "pico.min.css"}}">
+{{template "theme-boot"}}
 <link rel="stylesheet" href="{{asset "app.css"}}">
 </head>
-<body class="auth-body">
-<main class="auth">
-  <div class="auth-brand"><img src="{{asset "favicon.svg"}}" alt="" width="40" height="40"><h1>VPSMeoW</h1></div>
-  <p class="muted">{{if .Setup}}首次使用，设置管理员账号。之后所有配置都在页面里完成。{{else}}补货、商家公告与博主文章的个人看板{{end}}</p>
-  <form method="post" action="{{if .Setup}}/setup{{else}}/login{{end}}">
-    <label>用户名<input name="username" autocomplete="username" required value="{{.Username}}" autofocus></label>
-    <label>密码<input name="password" type="password" autocomplete="{{if .Setup}}new-password{{else}}current-password{{end}}" required></label>
-    {{if .Error}}<p class="flash err" role="alert">{{.Error}}</p>{{end}}
-    <button type="submit">{{if .Setup}}创建账号并进入{{else}}登录{{end}}</button>
-  </form>
-</main>
+<body class="grid min-h-screen place-items-center bg-muted/40 p-4">
+<div class="w-full max-w-sm space-y-6">
+  <div class="flex flex-col items-center gap-2 text-center">
+    <img src="{{asset "favicon.svg"}}" alt="" class="size-10">
+    <h1 class="text-xl font-semibold">VPSMeoW</h1>
+    <p class="text-sm text-muted-foreground">{{if .Setup}}首次使用，设置管理员账号{{else}}补货、商家公告与博主文章的个人看板{{end}}</p>
+  </div>
+  <div class="card">
+    <section>
+      <form method="post" action="{{if .Setup}}/setup{{else}}/login{{end}}" class="form grid gap-5">
+        {{if .Setup}}
+        <div class="field">
+          <label for="a-token">初始化令牌</label>
+          <input type="text" id="a-token" name="token" autocomplete="off" required value="{{.Token}}" spellcheck="false" class="font-mono">
+          <p>启动时打印在日志里：<code class="font-mono text-xs">docker logs vpsmeow 2>&1 | grep setup_token</code></p>
+        </div>
+        {{end}}
+        <div class="field"><label for="a-user">用户名</label><input type="text" id="a-user" name="username" autocomplete="username" required value="{{.Username}}" autofocus></div>
+        <div class="field"><label for="a-pass">密码</label><input type="password" id="a-pass" name="password" autocomplete="{{if .Setup}}new-password{{else}}current-password{{end}}" required></div>
+        {{if .Error}}<div class="alert" data-variant="destructive" role="alert">{{template "icon" "alert"}}<section>{{.Error}}</section></div>{{end}}
+        <button type="submit" class="btn w-full">{{if .Setup}}创建账号并进入{{else}}登录{{end}}</button>
+      </form>
+    </section>
+  </div>
+</div>
 </body>
 </html>
 {{end}}

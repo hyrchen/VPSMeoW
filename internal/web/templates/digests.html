@@ -1,34 +1,76 @@
 {{define "digest-item"}}
-<article class="digest-card" id="digest-{{.ID}}">
-  <header class="digest-meta">
-    <b>{{fmtFull .CreatedAt}}</b>
-    <span class="muted small">{{fmtTime .PeriodStart}} – {{fmtTime .PeriodEnd}} · {{.ItemCount}} 篇文章、{{.StockCount}} 条补货 · {{if eq .Trigger "manual"}}手动{{else}}定时{{end}}</span>
-    <span class="spacer"></span>
-    {{if eq .PushStatus "sent"}}<span class="push sent">已推送</span>
-    {{else if eq .PushStatus "failed"}}<span class="push pending" title="{{.PushError}}">推送失败</span>
-    {{else if eq .PushStatus "dropped"}}<span class="push dropped" title="{{.PushError}}">已丢弃</span>{{end}}
+<article class="card mb-4" id="digest-{{.ID}}">
+  <header>
+    <h3 class="flex flex-wrap items-center gap-2">{{fmtFull .CreatedAt}}
+      <span class="badge" data-variant="outline">{{if eq .Trigger "manual"}}手动{{else}}定时{{end}}</span>
+      {{if eq .PushStatus "sent"}}<span class="badge" data-variant="success">已推送</span>
+      {{else if eq .PushStatus "pending"}}<span class="badge" data-variant="warning" title="{{.PushError}}">待重试</span>
+      {{else if eq .PushStatus "dropped"}}<span class="badge" data-variant="secondary" title="{{.PushError}}">已丢弃</span>{{end}}
+    </h3>
+    <p>{{fmtTime .PeriodStart}} – {{fmtTime .PeriodEnd}} · {{.ItemCount}} 篇文章、{{.StockCount}} 条补货</p>
   </header>
-  <div class="digest-body">{{.Content}}</div>
+  <section><div class="prose-plain max-w-3xl">{{.Content}}</div></section>
 </article>
 {{end}}
 
 {{define "digest-rows"}}
 {{range .Digests}}{{template "digest-item" .}}{{end}}
-{{if .Next}}<button class="secondary outline more" hx-get="/digests?before={{.Next}}" hx-target="this" hx-swap="outerHTML">加载更多</button>{{end}}
+{{if .Next}}<button class="btn w-full" data-variant="outline" hx-get="/digests?before={{.Next}}" hx-target="this" hx-swap="outerHTML">加载更早的简报</button>{{end}}
 {{end}}
 
 {{define "digests"}}{{template "head" .}}
+{{$cfg := .Cfg}}
 {{with .Data}}
-<header class="page-head">
-  <div>
-    <h1>简报</h1>
-    <p class="muted">{{if not .Cfg.AI.Ready}}AI 接口未配置，无法生成。<a href="/settings#ai">去配置</a>{{else if .NextDigest.IsZero}}定时简报未开启，可以手动生成。<a href="/settings#digest">开启定时简报</a>{{else}}下次自动生成：{{fmtFull .NextDigest}}。<a href="/settings#digest">修改时间与提示词</a>{{end}}</p>
+<div class="mb-6 flex flex-wrap items-end justify-between gap-4">
+  <div class="space-y-1">
+    <h1 class="text-2xl font-semibold tracking-tight">简报</h1>
+    <p class="text-sm text-muted-foreground">{{if not $cfg.AI.Ready}}AI 接口未配置，无法生成。{{else if .NextDigest.IsZero}}定时简报未开启，可以手动生成。{{else}}下次自动生成：{{fmtFull .NextDigest}}{{end}}</p>
   </div>
-  <div class="page-meta">
-    <button hx-post="/digests/now" hx-target="next .result" {{if not .Cfg.AI.Ready}}disabled title="请先配置 AI 接口"{{end}}>立即生成</button><span class="result"></span>
-  </div>
-</header>
+  <button class="btn" hx-post="/digests/now" hx-swap="none" {{if not $cfg.AI.Ready}}disabled title="请先配置 AI 接口"{{end}}>{{template "icon" "sparkles"}}立即生成</button>
+</div>
+{{end}}
+{{template "digests-nav" .Tab}}
+{{with .Data}}
 {{template "digest-rows" .}}
-{{if not .Digests}}<p class="empty">还没有简报。{{if .Cfg.AI.Ready}}点“立即生成”汇总最近 24 小时的内容。{{end}}</p>{{end}}
+{{if not .Digests}}{{template "empty" (dict "Icon" "sparkles" "Title" "还没有简报" "Desc" (or (and $cfg.AI.Ready "点“立即生成”汇总最近 24 小时的内容。") "先在“接口与生成设置”里配置 AI 接口。") "Href" (or (and (not $cfg.AI.Ready) "/digests/settings") "") "Action" "配置 AI 接口")}}{{end}}
+{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "digest-settings"}}{{template "head" .}}
+{{template "page-title" (dict "Title" "简报" "Desc" "配置生成简报用的 AI 接口、生成时间和提示词。")}}
+{{template "digests-nav" .Tab}}
+{{with .Cfg}}
+<div class="grid max-w-3xl gap-6">
+<form class="card form" hx-post="/settings/ai" hx-swap="none">
+  <header><h2>AI 接口</h2><p>只用于生成简报，兼容 OpenAI Chat Completions 接口（DeepSeek、OpenAI、硅基流动等）。每次简报调用一次。</p></header>
+  <section class="grid gap-5">
+    {{template "switch-field" (dict "Name" "enabled" "Label" "启用 AI" "On" .AI.Enabled)}}
+    <div class="grid gap-5 sm:grid-cols-2">
+      <div class="field"><label for="ai-url">接口地址</label><input type="text" id="ai-url" name="base_url" value="{{.AI.BaseURL}}" placeholder="https://api.deepseek.com/v1"></div>
+      <div class="field"><label for="ai-model">模型</label><input type="text" id="ai-model" name="model" value="{{.AI.Model}}" placeholder="deepseek-chat"></div>
+      <div class="field"><label for="ai-key">API Key</label><input type="password" id="ai-key" name="api_key" autocomplete="off" placeholder="{{if .AI.APIKey}}已保存，留空不修改{{else}}sk-…{{end}}"><p>修改接口地址时需要重新填写。</p></div>
+      <div class="field"><label for="ai-timeout">超时（秒）</label><input type="number" id="ai-timeout" name="timeout_sec" min="5" max="300" value="{{.AI.TimeoutSec}}"><p>简报素材较多，建议 60 秒以上。</p></div>
+    </div>
+  </section>
+  <footer class="gap-2 border-t">
+    <button type="submit" class="btn">保存</button>
+    <button type="button" class="btn" data-variant="outline" hx-post="/actions/test-ai" hx-swap="none">测试连接</button>
+  </footer>
+</form>
+
+<form class="card form" hx-post="/settings/digest" hx-swap="none">
+  <header><h2>定时生成</h2><p>在每天设定的时间，把上次简报以来命中的文章和补货事件交给 AI 整理成一段文字。没有新内容时跳过，不调用 AI。</p></header>
+  <section class="grid gap-5">
+    {{template "switch-field" (dict "Name" "enabled" "Label" "启用定时简报" "Desc" "关闭后仍可在简报页手动生成。" "On" .Digest.Enabled)}}
+    {{template "switch-field" (dict "Name" "push" "Label" "生成后推送到 MeoW" "On" .Digest.Push)}}
+    <div class="grid gap-5 sm:grid-cols-2">
+      <div class="field"><label for="dg-times">生成时间</label><input type="text" id="dg-times" name="times" value="{{join .Digest.Times ", "}}" placeholder="09:00, 21:00"><p>北京时间，多个用逗号分隔。</p></div>
+      <div class="field"><label for="dg-max">素材上限（条）</label><input type="number" id="dg-max" name="max_items" min="10" max="500" value="{{.Digest.MaxItems}}"><p>超出时保留最新的，并告诉 AI 省略了多少。</p></div>
+    </div>
+    <div class="field"><label for="dg-prompt">提示词</label><textarea id="dg-prompt" name="prompt" rows="12" class="font-mono text-xs leading-relaxed">{{.Digest.Prompt}}</textarea><p>作为 system 提示词发送，素材作为用户消息附在后面。清空后保存会恢复默认提示词。</p></div>
+  </section>
+  <footer class="border-t"><button type="submit" class="btn">保存</button></footer>
+</form>
+</div>
 {{end}}
 {{template "foot" .}}{{end}}

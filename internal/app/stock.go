@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,19 +18,18 @@ import (
 
 const (
 	stockCursorKey = "stock_cursor"
-	// stockScopeKey 保存游标对应的商家集合；集合变化时重建基线，新订阅的商家不回放历史。
+	// stockScopeKey 保存游标对应的商家集合；集合变化时由 switchStockScope 切换，新订阅的商家不回放历史。
 	stockScopeKey = "stock_scope"
 	stockWaitSec  = 30
 )
 
-// runStock 只为订阅商家和关注产品所属商家做长轮询；两者都为空时完全不请求事件接口。
+// runStock 只为启用的补货规则涉及的商家做长轮询；没有时完全不请求事件接口。
 func (a *App) runStock(ctx context.Context) {
 	backoff := time.Second
 	for {
-		sc := a.Config().Stock
-		if !sc.Enabled || len(sc.EventMerchants()) == 0 {
+		if len(a.Config().EventMerchants()) == 0 {
 			a.updateStatus("stock", func(s *SourceStatus) { s.LastError, s.Failures = "", 0 })
-			// 订阅或关注变化时 SaveConfig 会唤醒这里。
+			// 补货规则变化时 SaveConfig 会唤醒这里。
 			if !a.sleep(ctx, "stock", time.Hour) {
 				return
 			}
@@ -61,7 +61,7 @@ func (a *App) PollStock(ctx context.Context, wait int) error {
 	case <-a.wake["stock"]:
 	default:
 	}
-	merchants := a.Config().Stock.EventMerchants()
+	merchants := a.Config().EventMerchants()
 	scope := strings.Join(merchants, ",")
 	raw, ok, err := a.Store.Get(ctx, stockCursorKey)
 	if err != nil {
@@ -72,12 +72,11 @@ func (a *App) PollStock(ctx context.Context, wait int) error {
 		return err
 	}
 	cursor, _ := strconv.ParseInt(raw, 10, 64)
-	if !ok || savedScope != scope {
-		reason := "首次启动建立基线"
-		if ok {
-			reason = "订阅范围变化，重新建立基线"
-		}
-		return a.resetStockBaseline(ctx, reason, scope)
+	if !ok {
+		return a.resetStockBaseline(ctx, "首次启动建立基线", scope)
+	}
+	if savedScope != scope {
+		return a.switchStockScope(ctx, cursor, savedScope, merchants)
 	}
 
 	pctx, cancel := context.WithTimeout(ctx, time.Duration(wait+20)*time.Second)
@@ -101,10 +100,21 @@ func (a *App) PollStock(ctx context.Context, wait int) error {
 	if resp.Next < cursor {
 		return a.resetStockBaseline(ctx, fmt.Sprintf("检测到事件序号回退（%d → %d），重新建立基线", cursor, resp.Next), scope)
 	}
+	if err := a.processStockEvents(ctx, resp.Events); err != nil || ctx.Err() != nil {
+		return err
+	}
+	if resp.Next != cursor {
+		return a.Store.Set(ctx, stockCursorKey, strconv.FormatInt(resp.Next, 10))
+	}
+	return nil
+}
+
+// processStockEvents 记录一批事件并推送其中需要推送的。按 seq 幂等，重复处理不会重复推送。
+func (a *App) processStockEvents(ctx context.Context, events []source.StockEvent) error {
 	cfg := a.Config()
 	var toPush []*store.StockEvent
 	queued := map[string]bool{} // 本批已排队推送补货的产品，用于批内冷却
-	for _, e := range resp.Events {
+	for _, e := range events {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -119,15 +129,63 @@ func (a *App) PollStock(ctx context.Context, wait int) error {
 			}
 		}
 	}
-	// 一轮长轮询返回的事件一起推送，同一商家批量放货时可以合并成一条。
+	// 一轮返回的事件一起推送，同一商家批量放货时可以合并成一条。
 	a.pushStockBatch(ctx, toPush)
 	a.updateStatus("stock", func(s *SourceStatus) {
-		s.LastNew = len(resp.Events)
-		s.LastTotal += len(resp.Events)
+		s.LastNew = len(events)
+		s.LastTotal += len(events)
 	})
-	if resp.Next != cursor {
-		return a.Store.Set(ctx, stockCursorKey, strconv.FormatInt(resp.Next, 10))
+	return nil
+}
+
+// switchStockScope 处理监听商家集合的变化，同时满足两点：
+// 新加入的商家不回放历史；继续保留的商家不丢事件。
+// 带商家过滤时上游的 next 只前进到最后一条匹配的事件，游标可能远落后于全局最新序号，
+// 因此不能直接带着旧游标请求新集合（会回放新商家的历史），也不能直接跳到最新（会丢保留商家的事件）。
+// 做法：先取全局最新序号 L，再把保留商家在旧游标之后的事件取完，最后把游标设为 L。
+// 取完之后、seq 大于 L 的事件下一轮会再次返回，按 seq 幂等不会重复推送。
+// 中途失败时游标与范围都不变，下一轮重试。
+func (a *App) switchStockScope(ctx context.Context, cursor int64, oldScope string, merchants []string) error {
+	pctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	latest, err := a.StockPing.Events(pctx, -1, 0, nil)
+	if err != nil {
+		return err
 	}
+	old := strings.Split(oldScope, ",")
+	var kept []string
+	for _, m := range merchants {
+		if slices.Contains(old, m) {
+			kept = append(kept, m)
+		}
+	}
+	// latest.Next < cursor 说明上游序号被重置，旧游标已无意义，直接以 L 为基线。
+	if len(kept) > 0 && latest.Next >= cursor {
+		for since := cursor; ; {
+			resp, err := a.StockPing.Events(pctx, since, 0, kept)
+			if err != nil {
+				return err
+			}
+			if err := a.processStockEvents(ctx, resp.Events); err != nil {
+				return err
+			}
+			if ctx.Err() != nil {
+				return nil
+			}
+			if len(resp.Events) < source.EventsLimit || resp.Next <= since {
+				break
+			}
+			since = resp.Next
+		}
+	}
+	scope := strings.Join(merchants, ",")
+	if err := a.Store.Set(ctx, stockCursorKey, strconv.FormatInt(latest.Next, 10)); err != nil {
+		return err
+	}
+	if err := a.Store.Set(ctx, stockScopeKey, scope); err != nil {
+		return err
+	}
+	a.Log("info", "stock", fmt.Sprintf("订阅范围变化，游标 %d，监听商家：%s", latest.Next, scope))
 	return nil
 }
 
@@ -164,15 +222,15 @@ func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source
 	p := e.Product
 	rec := &store.StockEvent{
 		Seq: e.Seq, Type: e.Type, TS: e.Time(), ProductID: e.ID, Merchant: e.Merchant, MerchantName: p.MerchantName,
-		Line: p.Line, Name: p.Name, SpecText: p.SpecText, URL: p.URL, StockQty: eventQty(e), InStockSec: e.InStockSeconds,
+		Line: p.Line, Name: p.Name, SpecText: p.SpecText, URL: p.URL, Price: p.PriceText(), StockQty: eventQty(e), InStockSec: e.InStockSeconds,
 		PushStatus: store.PushNone,
 	}
 	if rec.TS.IsZero() {
 		rec.TS = time.Now()
 	}
 	a.applyEventToCatalog(e)
-	m := filter.MatchStock(e, cfg.Stock)
-	rec.Matched, rec.MatchReason = m.Matched, m.Reason
+	m := filter.MatchStock(e, cfg.StockRules)
+	rec.Matched, rec.MatchReason, rec.Picked = m.Matched, m.Reason, m.Picked
 	push := m.Matched && cfg.Meow.Nickname != ""
 	if push && time.Since(rec.TS) > time.Duration(cfg.Stock.StaleMin)*time.Minute {
 		// 断线续传时拿到的旧补货已无时效价值。
@@ -238,7 +296,7 @@ type stockPush struct {
 	events []*store.StockEvent
 }
 
-// planStockPushes 把一批待推送事件分组：关注的套餐始终单独推送；
+// planStockPushes 把一批待推送事件分组：规则里单独选中的套餐始终单独推送；
 // 其余按（商家, 类型）归组，达到 mergeMin 个产品时合并为一条，否则逐条推送。
 func planStockPushes(recs []*store.StockEvent) []stockPush {
 	type key struct{ merchant, typ string }
@@ -246,7 +304,7 @@ func planStockPushes(recs []*store.StockEvent) []stockPush {
 	groups := map[key][]*store.StockEvent{}
 	var out []stockPush
 	for _, r := range recs {
-		if r.MatchReason == "关注产品" {
+		if r.Picked {
 			out = append(out, stockPush{events: []*store.StockEvent{r}})
 			continue
 		}
@@ -311,7 +369,7 @@ func (a *App) pushStockBatch(ctx context.Context, recs []*store.StockEvent) {
 }
 
 // FormatStock 生成单个套餐的补货 / 售罄推送：
-// 标题“🟢 商家 补货｜套餐”，正文为配置，以及剩余数量 / 有货时长 / 是否关注。
+// 标题“🟢 商家 补货｜套餐”，正文为“配置 · 价格”，以及剩余数量 / 有货时长 / 命中的规则。
 func FormatStock(rec *store.StockEvent, showLink bool) notify.Message {
 	icon, verb, img := "🟢", "补货", notify.IconRestock
 	if rec.Type == "soldout" {
@@ -319,8 +377,8 @@ func FormatStock(rec *store.StockEvent, showLink bool) notify.Message {
 	}
 	title := fmt.Sprintf("%s %s %s｜%s", icon, rec.MerchantName, verb, rec.Name)
 	var lines []string
-	if rec.SpecText != "" {
-		lines = append(lines, rec.SpecText)
+	if s := joinNonEmpty(" · ", rec.SpecText, rec.Price); s != "" {
+		lines = append(lines, s)
 	}
 	var extra []string
 	if rec.StockQty != nil {
@@ -329,8 +387,8 @@ func FormatStock(rec *store.StockEvent, showLink bool) notify.Message {
 	if rec.Type == "soldout" && rec.InStockSec != nil {
 		extra = append(extra, "本次有货 "+humanDuration(time.Duration(*rec.InStockSec)*time.Second))
 	}
-	if rec.MatchReason == "关注产品" {
-		extra = append(extra, "★ 关注的套餐")
+	if rec.Picked && rec.MatchReason != "" {
+		extra = append(extra, "★ "+rec.MatchReason)
 	}
 	if len(extra) > 0 {
 		lines = append(lines, strings.Join(extra, " · "))
@@ -369,10 +427,7 @@ func FormatStockGroup(recs []*store.StockEvent, showLink bool) notify.Message {
 			lines = append(lines, fmt.Sprintf("……另有 %d 个", len(uniq)-mergeShown))
 			break
 		}
-		line := r.Name
-		if r.SpecText != "" {
-			line += " · " + r.SpecText
-		}
+		line := joinNonEmpty(" · ", r.Name, r.SpecText, r.Price)
 		if showLink && r.URL != "" {
 			line += "\n" + r.URL
 		}

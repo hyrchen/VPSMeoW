@@ -39,28 +39,86 @@ func TestMatchItem(t *testing.T) {
 	}
 }
 
+func TestDescribe(t *testing.T) {
+	cases := map[string]string{
+		"组合词:家+人": "家+人（组合词）",
+		"关键词:补货,库存 | 组合词:香港+年付": "补货、库存（关键词）；香港+年付（组合词）",
+		`正则:\d{1,3},\d`:      `\d{1,3},\d（正则）`,
+		"屏蔽词:CN2":            "CN2（屏蔽词）",
+		"规则:默认, 新 | 组合词:家+人": "默认, 新（规则）；家+人（组合词）",
+		"版块过滤":               "版块过滤",
+		"":                   "",
+	}
+	for in, want := range cases {
+		if got := Describe(in); got != want {
+			t.Errorf("Describe(%q) = %q，期望 %q", in, got, want)
+		}
+	}
+}
+
+func TestConditions(t *testing.T) {
+	if got := Conditions("规则:a | 关键词:补货 | 规则:b | 关键词:补货 | 规则:c"); got != "关键词:补货" {
+		t.Errorf("Conditions = %q", got)
+	}
+	if got := Conditions("规则:全收"); got != "" {
+		t.Errorf("只有规则名时应为空，得到 %q", got)
+	}
+	if got := Conditions("全部接收"); got != "" {
+		t.Errorf("旧版全部接收应为空，得到 %q", got)
+	}
+}
+
+func TestMatchRules(t *testing.T) {
+	it := source.Item{Title: "DMIT 补货 年付", Category: "promo"}
+	rules := []config.ItemRule{
+		{ID: "a", Name: "补货", Enabled: true, Sources: []string{"nodeseek"}, Match: config.Rules{Scope: "all", Keywords: []string{"补货"}}},
+		{ID: "b", Name: "年付推送", Enabled: true, Push: true, Match: config.Rules{Scope: "all", Keywords: []string{"年付"}}},
+		{ID: "c", Name: "停用", Enabled: false, Push: true, Match: config.Rules{Scope: "all", Keywords: []string{"DMIT"}}},
+		{ID: "d", Name: "别的来源", Enabled: true, Push: true, Sources: []string{"gwvps"}, Match: config.Rules{Scope: "all", Keywords: []string{"DMIT"}}},
+	}
+	m := MatchRules("nodeseek", it, rules)
+	if !m.Matched || !m.Push || m.Reason != "规则:补货 | 关键词:补货 | 规则:年付推送 | 关键词:年付" {
+		t.Errorf("命中多条规则时应合并原因、任一要求推送即推送: %+v", m)
+	}
+	if m := MatchRules("nodeseek", it, rules[:1]); !m.Matched || m.Push {
+		t.Errorf("只进简报的规则命中时不推送: %+v", m)
+	}
+	if m := MatchRules("meowblog", it, rules[:1]); m.Matched {
+		t.Errorf("规则不作用于其他来源: %+v", m)
+	}
+	all := []config.ItemRule{{ID: "e", Name: "全收", Enabled: true, PassAll: true, Match: config.Rules{Scope: "all", Blocked: []string{"年付"}}}}
+	if m := MatchRules("nodeseek", it, all); m.Matched {
+		t.Error("全部接收仍受规则内屏蔽词约束")
+	}
+}
+
 func TestMatchStock(t *testing.T) {
 	ev := source.StockEvent{Type: "restock", ID: "dmit:1", Merchant: "dmit", Product: source.Product{ID: "dmit:1", Merchant: "dmit"}}
 	soldout := ev
 	soldout.Type = "soldout"
+	r := func(enabled, soldout bool, merchants, products []string) config.StockRule {
+		return config.StockRule{ID: "x", Name: "规则", Enabled: enabled, Merchants: merchants, Products: products, PushSoldout: soldout}
+	}
 	cases := []struct {
 		name    string
-		cfg     config.Stock
+		rules   []config.StockRule
 		ev      source.StockEvent
 		matched bool
+		picked  bool
 	}{
-		{"未订阅不推送", config.Stock{}, ev, false},
-		{"订阅商家", config.Stock{Subscribed: []string{"dmit"}}, ev, true},
-		{"订阅其他商家", config.Stock{Subscribed: []string{"vmiss"}}, ev, false},
-		{"关注产品", config.Stock{Watch: []string{"dmit:1"}}, ev, true},
-		{"关注同商家其他产品", config.Stock{Watch: []string{"dmit:2"}}, ev, false},
-		{"售罄默认不推", config.Stock{Watch: []string{"dmit:1"}}, soldout, false},
-		{"售罄开启后推送", config.Stock{Watch: []string{"dmit:1"}, PushSoldout: true}, soldout, true},
+		{"没有规则不推送", nil, ev, false, false},
+		{"整家规则", []config.StockRule{r(true, false, []string{"dmit"}, nil)}, ev, true, false},
+		{"停用的规则不生效", []config.StockRule{r(false, false, []string{"dmit"}, nil)}, ev, false, false},
+		{"其他商家", []config.StockRule{r(true, false, []string{"vmiss"}, nil)}, ev, false, false},
+		{"选中该套餐", []config.StockRule{r(true, false, nil, []string{"dmit:1"})}, ev, true, true},
+		{"选中同商家其他套餐", []config.StockRule{r(true, false, nil, []string{"dmit:2"})}, ev, false, false},
+		{"售罄默认不推", []config.StockRule{r(true, false, nil, []string{"dmit:1"})}, soldout, false, true},
+		{"售罄开启后推送", []config.StockRule{r(true, true, nil, []string{"dmit:1"})}, soldout, true, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if r := MatchStock(c.ev, c.cfg); r.Matched != c.matched {
-				t.Errorf("得到 %+v，期望 matched=%v", r, c.matched)
+			if m := MatchStock(c.ev, c.rules); m.Matched != c.matched || m.Picked != c.picked {
+				t.Errorf("得到 %+v，期望 matched=%v picked=%v", m, c.matched, c.picked)
 			}
 		})
 	}

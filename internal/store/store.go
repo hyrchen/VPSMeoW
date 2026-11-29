@@ -76,13 +76,6 @@ CREATE TABLE IF NOT EXISTS sessions (
   token   TEXT PRIMARY KEY,
   expires INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS logs (
-  id      INTEGER PRIMARY KEY AUTOINCREMENT,
-  ts      INTEGER NOT NULL,
-  level   TEXT NOT NULL,
-  scope   TEXT NOT NULL,
-  message TEXT NOT NULL
-);
 `
 
 func Open(path string) (*Store, error) {
@@ -107,7 +100,73 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("初始化表结构失败: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("升级表结构失败: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// migrate 为旧版数据库补齐新增列；每一步都可重复执行。
+func migrate(db *sql.DB) error {
+	// received：事件写入本地的时间。简报按它取素材，断线续传补拉到的旧事件也不会漏掉。
+	added, err := addColumn(db, "stock_events", "received", "INTEGER NOT NULL DEFAULT 0")
+	if err != nil {
+		return err
+	}
+	if added {
+		if _, err := db.Exec(`UPDATE stock_events SET received = ts WHERE received = 0`); err != nil {
+			return err
+		}
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_stock_received ON stock_events(received)`); err != nil {
+		return err
+	}
+	_, err = addColumn(db, "stock_events", "price", "TEXT NOT NULL DEFAULT ''")
+	if err != nil {
+		return err
+	}
+	// picked：规则里单独选中了该套餐。旧版“关注产品”的事件即属此类。
+	if added, err := addColumn(db, "stock_events", "picked", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	} else if added {
+		if _, err := db.Exec(`UPDATE stock_events SET picked = 1 WHERE match_reason LIKE '关注产品%'`); err != nil {
+			return err
+		}
+	}
+	// 旧版用非标准状态 failed 表示简报推送失败且从不重试；这些早已过时，统一标为放弃。
+	if _, err = db.Exec(`UPDATE digests SET push_status = 'dropped' WHERE push_status = 'failed'`); err != nil {
+		return err
+	}
+	// 运行日志改为只输出到标准错误（docker logs），旧版的日志表不再使用。
+	_, err = db.Exec(`DROP TABLE IF EXISTS logs`)
+	return err
+}
+
+// addColumn 在列不存在时添加，返回是否新增。
+func addColumn(db *sql.DB, table, column, def string) (bool, error) {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, err
+		}
+		if name == column {
+			return false, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	rows.Close()
+	if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + def); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -164,41 +223,8 @@ func (s *Store) DeleteAllSessions(ctx context.Context) error {
 	return err
 }
 
-// ---- 日志 ----
-
-type LogEntry struct {
-	TS      time.Time
-	Level   string
-	Scope   string
-	Message string
-}
-
-func (s *Store) AddLog(ctx context.Context, level, scope, message string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO logs(ts, level, scope, message) VALUES(?, ?, ?, ?)`, time.Now().Unix(), level, scope, message)
-	return err
-}
-
-func (s *Store) RecentLogs(ctx context.Context, limit int) ([]LogEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT ts, level, scope, message FROM logs ORDER BY id DESC LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []LogEntry
-	for rows.Next() {
-		var e LogEntry
-		var ts int64
-		if err := rows.Scan(&ts, &e.Level, &e.Scope, &e.Message); err != nil {
-			return nil, err
-		}
-		e.TS = time.Unix(ts, 0)
-		out = append(out, e)
-	}
-	return out, rows.Err()
-}
-
 // Prune 清理过期数据，防止数据库无限增长。
-func (s *Store) Prune(ctx context.Context, itemDays, stockDays, logDays int) error {
+func (s *Store) Prune(ctx context.Context, itemDays, stockDays int) error {
 	now := time.Now()
 	stmts := []struct {
 		q    string
@@ -206,7 +232,6 @@ func (s *Store) Prune(ctx context.Context, itemDays, stockDays, logDays int) err
 	}{
 		{`DELETE FROM items WHERE published < ? AND push_status NOT IN ('pending')`, []any{now.AddDate(0, 0, -itemDays).Unix()}},
 		{`DELETE FROM stock_events WHERE ts < ? AND push_status NOT IN ('pending')`, []any{now.AddDate(0, 0, -stockDays).Unix()}},
-		{`DELETE FROM logs WHERE ts < ?`, []any{now.AddDate(0, 0, -logDays).Unix()}},
 		{`DELETE FROM digests WHERE created_at < ?`, []any{now.AddDate(0, 0, -itemDays).Unix()}},
 		{`DELETE FROM sessions WHERE expires < ?`, []any{now.Unix()}},
 	}

@@ -1,42 +1,81 @@
 {{define "dashboard"}}{{template "head" .}}
+{{$cfg := .Cfg}}
 {{with .Data}}
+{{template "page-title" (dict "Title" "总览" "Desc" "今日数据、各来源与接口状态，以及最新一条简报。")}}
 {{if .NeedSetup}}
-<p class="notice">还没有设置 MeoW 昵称，命中的内容只会显示在页面上，不会推送。<a href="/settings">去设置</a></p>
+<div class="alert mb-6" role="status">{{template "icon" "bell"}}<h2>还没有设置 MeoW 昵称</h2><section>命中的内容只会显示在网页上，不会推送。点右上角的账号菜单，打开“推送设置”填写。</section></div>
 {{end}}
-<section class="stats">
-  <div><b class="num">{{.Counts.MatchedToday}}</b><span>今日命中文章</span><small class="muted">抓取 {{.Counts.ItemsToday}}</small></div>
-  <div><b class="num">{{.Counts.PushedToday}}</b><span>今日推送文章</span><small class="muted">只统计单条推送</small></div>
-  <div><b class="num">{{.Counts.StockToday}}</b><span>今日库存事件</span><small class="muted">推送 {{.Counts.StockPushed}}</small></div>
-  <div><b class="num">{{if .NextDigest.IsZero}}—{{else}}{{hm .NextDigest}}{{end}}</b><span>下次简报</span><small class="muted">{{if not .Cfg.Digest.Enabled}}未开启{{else if not .Cfg.AI.Ready}}AI 未配置{{else}}<a href="/digests">查看历史</a>{{end}}</small></div>
-</section>
-<div class="sources">
-  {{range .Statuses}}
-  <span class="src-state {{if .LastError}}bad{{else if not .LastOK.IsZero}}good{{end}}" title="{{if .LastError}}{{.LastError}}{{else}}最近成功 {{fmtFull .LastOK}}{{end}}">
-    <i></i>{{.Name}}<small class="muted">{{if .LastError}}异常{{else if .LastOK.IsZero}}等待中{{else}}{{ago .LastOK}}{{end}}</small>
-  </span>
-  {{end}}
+
+<div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+  {{template "stat" (dict "Label" "今日命中文章" "Value" .Counts.MatchedToday "Hint" (printf "抓取 %d 篇" .Counts.ItemsToday))}}
+  {{template "stat" (dict "Label" "今日推送文章" "Value" .Counts.PushedToday "Hint" "只统计单条推送")}}
+  {{template "stat" (dict "Label" "今日库存事件" "Value" .Counts.StockToday "Hint" (printf "推送 %d 条" .Counts.StockPushed))}}
+  <div class="card" data-size="sm">
+    <header><p>下次简报</p><h2 class="text-2xl font-semibold tabular-nums">{{if .NextDigest.IsZero}}—{{else}}{{hm .NextDigest}}{{end}}</h2></header>
+    <section class="text-xs text-muted-foreground">{{if not $cfg.Digest.Enabled}}定时简报未开启{{else if not $cfg.AI.Ready}}AI 接口未配置{{else}}{{if sameDay .NextDigest}}今天{{else}}明天{{end}}自动生成{{end}}</section>
+  </div>
 </div>
 
-{{with .Digest}}
-<section class="digest-card clamp">
-  <header class="sec-head"><h2>最新简报 <small class="muted">{{fmtTime .CreatedAt}} · {{.ItemCount}} 篇文章、{{.StockCount}} 条补货</small></h2><a href="/digests">阅读全文 →</a></header>
-  <div class="digest-body">{{.Content}}</div>
-</section>
-{{else}}{{if $.Data.Cfg.AI.Ready}}{{else}}
-<p class="muted small digest-hint">配置 AI 接口后，会在每天设定的时间把各渠道的内容整理成一份简报。<a href="/settings#ai">去配置</a></p>
-{{end}}{{end}}
-
-<div class="dash-grid">
-  <section>
-    <header class="sec-head"><h2>最新命中</h2><a href="/items">全部信息流 →</a></header>
-    <div data-live="item">
-      {{range .Items}}{{template "item-card" .}}{{else}}<p class="empty">还没有命中的文章。来源首次扫描只建立基线，之后的新文章才会处理。</p>{{end}}
+<div class="card mt-6">
+  <header>
+    <h2>接口状态</h2>
+    <p>运行日志请用 <code class="font-mono text-xs">docker logs vpsmeow</code> 查看。</p>
+  </header>
+  <section class="px-0!">
+    <div class="table-container">
+    <table class="table status-table">
+      <thead><tr><th class="ps-6">来源</th><th>状态</th><th>最近成功</th><th>最近一轮</th><th class="pe-6"></th></tr></thead>
+      <tbody>
+      {{range .Statuses}}
+      <tr>
+        <td class="ps-6 font-medium">{{.Name}}</td>
+        <td class="whitespace-normal">
+          <span class="inline-flex items-center gap-2"><span class="dot" data-state="{{if .LastError}}bad{{else if not .LastOK.IsZero}}ok{{end}}"></span>{{if .LastError}}<span class="text-destructive">连续失败 {{.Failures}} 次</span>{{else if .LastOK.IsZero}}等待中{{else}}正常{{end}}</span>
+          {{with .LastError}}<p class="mt-1 line-clamp-2 max-w-md text-xs break-all text-muted-foreground" title="{{.}}">{{.}}</p>{{end}}
+        </td>
+        <td class="text-muted-foreground" title="{{fmtFull .LastOK}}">{{ago .LastOK}}</td>
+        <td class="text-muted-foreground tabular-nums">{{if eq .ID "stock"}}本次运行收到 {{.LastTotal}} 条事件{{else if .LastRun.IsZero}}—{{else}}{{.LastTotal}} 条，新增 {{.LastNew}}{{end}}</td>
+        <td class="pe-6 text-end"><button class="btn" data-variant="outline" data-size="sm" hx-post="/actions/run/{{.ID}}" hx-swap="none">{{template "icon" "play"}}立即运行</button></td>
+      </tr>
+      {{end}}
+      <tr>
+        <td class="ps-6 font-medium">AI 接口</td>
+        <td><span class="inline-flex items-center gap-2"><span class="dot" data-state="{{if $cfg.AI.Ready}}ok{{end}}"></span>{{if $cfg.AI.Ready}}已配置{{else if $cfg.AI.Enabled}}配置不完整{{else}}未启用{{end}}</span></td>
+        <td class="text-muted-foreground">{{if $cfg.AI.Ready}}{{$cfg.AI.Model}}{{else}}—{{end}}</td>
+        <td class="text-muted-foreground">{{if $cfg.Digest.Enabled}}每天 {{join $cfg.Digest.Times "、"}}{{else}}定时简报未开启{{end}}</td>
+        <td class="pe-6 text-end">{{if $cfg.AI.Ready}}<button class="btn" data-variant="outline" data-size="sm" hx-post="/actions/test-ai" hx-swap="none">测试连接</button>{{else}}<a class="btn" data-variant="outline" data-size="sm" href="/digests/settings">{{template "icon" "settings"}}去配置</a>{{end}}</td>
+      </tr>
+      </tbody>
+    </table>
     </div>
   </section>
-  <section>
-    <header class="sec-head"><h2>命中补货</h2><a href="/stock/history?matched=1">补货记录 →</a></header>
-    {{template "dash-stock" .Stock}}
-  </section>
 </div>
+
+<div class="mt-8 mb-3 flex items-center justify-between">
+  <h2 class="text-lg font-semibold">最新简报</h2>
+  {{if .Digest}}<a class="btn" data-variant="ghost" data-size="sm" href="/digests">全部简报{{template "icon" "chevron-right"}}</a>{{end}}
+</div>
+{{with .Digest}}{{template "digest-item" .}}{{else}}
+{{template "empty" (dict "Icon" "sparkles" "Title" "还没有简报" "Desc" (or (and $cfg.AI.Ready "到简报页点“立即生成”，汇总最近 24 小时的内容。") "配置 AI 接口后，会在每天设定的时间把各渠道的内容整理成一份简报。") "Href" (or (and $cfg.AI.Ready "/digests") "/digests/settings") "Action" (or (and $cfg.AI.Ready "去生成") "配置 AI 接口"))}}
+{{end}}
 {{end}}
 {{template "foot" .}}{{end}}
+
+{{define "stat"}}
+<div class="card" data-size="sm">
+  <header><p>{{.Label}}</p><h2 class="text-2xl font-semibold tabular-nums">{{.Value}}</h2></header>
+  <section class="text-xs text-muted-foreground">{{.Hint}}</section>
+</div>
+{{end}}
+
+{{/* 空状态。参数：Icon Title Desc [Href Action]。 */}}
+{{define "empty"}}
+<div class="empty border">
+  <header>
+    <figure>{{template "icon" .Icon}}</figure>
+    <h3>{{.Title}}</h3>
+    <p>{{.Desc}}</p>
+  </header>
+  {{with .Href}}<section><a class="btn" data-variant="outline" data-size="sm" href="{{.}}">{{$.Action}}</a></section>{{end}}
+</div>
+{{end}}

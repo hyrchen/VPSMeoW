@@ -19,25 +19,31 @@ type StockEvent struct {
 	Name         string
 	SpecText     string
 	URL          string
-	StockQty     *int64
-	InStockSec   *int64
-	Matched      bool
-	MatchReason  string
-	PushStatus   string
-	PushError    string
+	// Price 为价格文本（如 "¥120/月"），来自 StockPing；旧数据或上游未提供时为空。
+	Price       string
+	StockQty    *int64
+	InStockSec  *int64
+	Matched     bool
+	MatchReason string
+	// Picked：补货规则里单独选中了这款套餐（不是整家选中），推送时不与同商家其他套餐合并。
+	Picked     bool
+	PushStatus string
+	PushError  string
+	// Received 为写入本地的时间，由 InsertStockEvent 填写。
+	Received time.Time
 }
 
-const stockCols = `seq, type, ts, product_id, merchant, merchant_name, line, name, spec_text, url, stock_qty, in_stock_sec, matched, match_reason, push_status, push_error`
+const stockCols = `seq, type, ts, product_id, merchant, merchant_name, line, name, spec_text, url, price, stock_qty, in_stock_sec, matched, match_reason, picked, push_status, push_error, received`
 
 func scanStock(row interface{ Scan(...any) error }) (*StockEvent, error) {
 	var e StockEvent
-	var ts int64
+	var ts, recv int64
 	var qty, sec sql.NullInt64
-	if err := row.Scan(&e.Seq, &e.Type, &ts, &e.ProductID, &e.Merchant, &e.MerchantName, &e.Line, &e.Name, &e.SpecText, &e.URL,
-		&qty, &sec, &e.Matched, &e.MatchReason, &e.PushStatus, &e.PushError); err != nil {
+	if err := row.Scan(&e.Seq, &e.Type, &ts, &e.ProductID, &e.Merchant, &e.MerchantName, &e.Line, &e.Name, &e.SpecText, &e.URL, &e.Price,
+		&qty, &sec, &e.Matched, &e.MatchReason, &e.Picked, &e.PushStatus, &e.PushError, &recv); err != nil {
 		return nil, err
 	}
-	e.TS = time.Unix(ts, 0)
+	e.TS, e.Received = time.Unix(ts, 0), time.Unix(recv, 0)
 	if qty.Valid {
 		e.StockQty = &qty.Int64
 	}
@@ -47,11 +53,14 @@ func scanStock(row interface{ Scan(...any) error }) (*StockEvent, error) {
 	return &e, nil
 }
 
-// InsertStockEvent 按 seq 幂等写入。
+// InsertStockEvent 按 seq 幂等写入，并把 Received 设为当前时间。
 func (s *Store) InsertStockEvent(ctx context.Context, e *StockEvent) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO stock_events(`+stockCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		e.Seq, e.Type, e.TS.Unix(), e.ProductID, e.Merchant, e.MerchantName, e.Line, e.Name, e.SpecText, e.URL,
-		e.StockQty, e.InStockSec, e.Matched, e.MatchReason, e.PushStatus, e.PushError)
+	if e.Received.IsZero() {
+		e.Received = time.Now()
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO stock_events(`+stockCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		e.Seq, e.Type, e.TS.Unix(), e.ProductID, e.Merchant, e.MerchantName, e.Line, e.Name, e.SpecText, e.URL, e.Price,
+		e.StockQty, e.InStockSec, e.Matched, e.MatchReason, e.Picked, e.PushStatus, e.PushError, e.Received.Unix())
 	if err != nil {
 		return false, fmt.Errorf("写入库存事件失败: %w", err)
 	}
@@ -81,18 +90,28 @@ func (s *Store) LastStockPush(ctx context.Context, productID string) (time.Time,
 	return time.Unix(ts.Int64, 0), nil
 }
 
+// StockQuery 为补货历史的筛选条件。
 type StockQuery struct {
+	// View：pushed（默认，已推送）| matched（命中规则，含冷却、过期等未推送的）| all（收到的全部事件）
+	View     string
 	Merchant string
-	Type     string
-	Matched  bool
-	Q        string
-	Before   int64
+	Type     string // restock | soldout，空为全部
+	Q        string // 搜索套餐名、产品线、配置、商家名
+	Before   int64  // 分页游标：seq < Before
 	Limit    int
 }
 
+// ListStockEvents 按筛选条件返回补货历史，按 seq 倒序。
 func (s *Store) ListStockEvents(ctx context.Context, q StockQuery) ([]*StockEvent, error) {
 	var where []string
 	var args []any
+	switch q.View {
+	case "all":
+	case "matched":
+		where = append(where, "matched = 1")
+	default:
+		where = append(where, "push_status = 'sent'")
+	}
 	if q.Merchant != "" {
 		where = append(where, "merchant = ?")
 		args = append(args, q.Merchant)
@@ -100,9 +119,6 @@ func (s *Store) ListStockEvents(ctx context.Context, q StockQuery) ([]*StockEven
 	if q.Type != "" {
 		where = append(where, "type = ?")
 		args = append(args, q.Type)
-	}
-	if q.Matched {
-		where = append(where, "matched = 1")
 	}
 	if q.Q != "" {
 		like := "%" + q.Q + "%"
@@ -123,6 +139,30 @@ func (s *Store) ListStockEvents(ctx context.Context, q StockQuery) ([]*StockEven
 	sqlText += " ORDER BY seq DESC LIMIT ?"
 	args = append(args, q.Limit)
 	return s.queryStock(ctx, sqlText, args...)
+}
+
+// StockMerchant 为补货历史里出现过的商家，用作筛选项。
+type StockMerchant struct {
+	ID   string
+	Name string
+}
+
+// StockMerchants 返回补货历史里出现过的商家，按名称排序。
+func (s *Store) StockMerchants(ctx context.Context) ([]StockMerchant, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT merchant, MAX(merchant_name) FROM stock_events GROUP BY merchant ORDER BY 2 COLLATE NOCASE`)
+	if err != nil {
+		return nil, fmt.Errorf("查询补货商家失败: %w", err)
+	}
+	defer rows.Close()
+	var out []StockMerchant
+	for rows.Next() {
+		var m StockMerchant
+		if err := rows.Scan(&m.ID, &m.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) queryStock(ctx context.Context, q string, args ...any) ([]*StockEvent, error) {

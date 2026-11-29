@@ -1,179 +1,205 @@
-{{define "watch-btn"}}<button class="watch {{if .Watching}}on{{end}}" hx-post="/stock/watch" hx-vals='{"id": "{{.ID}}"}' hx-swap="outerHTML" aria-pressed="{{if .Watching}}true{{else}}false{{end}}">{{if .Watching}}★ 已关注{{else}}☆ 关注{{end}}</button>{{end}}
+{{define "product-status"}}{{if eq .Status "preorder"}}<span class="badge" data-variant="success">预订</span>{{else if .InStock}}<span class="badge" data-variant="success">有货</span>{{else if eq .Status "sold_out"}}<span class="badge" data-variant="secondary">售罄</span>{{else}}<span class="badge" data-variant="outline">未知</span>{{end}}{{end}}
 
-{{define "subscribe-btn"}}<button class="sub-btn {{if .On}}on{{end}}{{if .Large}} large{{end}}" hx-post="/stock/subscribe" hx-vals='{"id": "{{.ID}}"{{if .Large}}, "view": "button"{{end}}}' {{if .Large}}hx-swap="outerHTML"{{else}}hx-target="closest .mcard" hx-swap="outerHTML"{{end}} aria-pressed="{{if .On}}true{{else}}false{{end}}">{{if .On}}已订阅全店{{else}}订阅全店{{end}}</button>{{end}}
-
-{{/* 商家卡片：库存比例条、套餐 / 有货数、订阅按钮。 */}}
-{{define "merchant-card"}}
-<article class="mcard{{if .Subscribed}} subscribed{{end}}" id="m-{{.ID}}">
-  <a class="mcard-head" href="/stock/m/{{.ID}}">
-    <span class="mdot {{if gt .InStockNow 0}}up{{end}}"></span>
-    <span class="mname">{{.Name}}</span>
-    <span class="mid">{{.ID}}</span>
-  </a>
-  <div class="mbar" role="img" aria-label="有货 {{.InStockNow}} / {{.Products}}"><i style="width: {{ratio .InStockNow .Products}}%"></i></div>
-  <div class="mnums"><span><b class="num">{{.Products}}</b> 套餐</span><span class="{{if gt .InStockNow 0}}up{{else}}muted{{end}}"><b class="num">{{.InStockNow}}</b> 有货</span>{{if .Watched}}<span class="watched">★ <b class="num">{{.Watched}}</b></span>{{end}}</div>
-  <div class="mfoot">
-    <span class="muted small" title="StockPing 对该商家的查询间隔{{if .SourceDelayS}}；商家源站自身延迟 {{num .SourceDelayS}} 秒{{end}}">每 {{num .PollIntervalS}} 秒检测{{if .SourceDelayS}} · 源站延迟 {{num .SourceDelayS}}s{{end}}</span>
-    {{template "subscribe-btn" (dict "ID" .ID "On" .Subscribed)}}
+{{define "stock-rules"}}{{template "head" .}}
+{{$cfg := .Cfg}}
+{{with .Data}}{{$names := .MerchantNames}}
+<div class="mb-6 flex flex-wrap items-end justify-between gap-4">
+  <div class="space-y-1">
+    <h1 class="text-2xl font-semibold tracking-tight">补货</h1>
+    <p class="text-sm text-muted-foreground">每条规则选一整家商家，或其中几款套餐。补货事件落在任意一条启用的规则里就推送。</p>
   </div>
-</article>
+  <a class="btn" href="/stock/rules/new">{{template "icon" "plus"}}新建规则</a>
+</div>
+{{template "stock-nav" $.Tab}}
+
+{{if not $cfg.Stock.Enabled}}<div class="alert mb-4" role="status">{{template "icon" "alert"}}<h2>补货监控已停用</h2><section>规则暂不生效。在下方“补货设置”里开启。</section></div>{{end}}
+<p class="mb-3 flex items-center gap-2 text-sm text-muted-foreground"><span class="dot" data-state="{{if .Listening}}ok{{end}}"></span>{{if .Listening}}正在实时监听 {{len .Listening}} 家商家的补货事件，其余商家不请求事件接口。{{else}}没有启用的规则，目前不请求任何补货事件。{{end}}</p>
+
+{{if $cfg.StockRules}}
+<div class="item-group gap-0! mb-6 overflow-hidden [&>hr]:my-0! rounded-xl border bg-card">
+{{range $i, $r := $cfg.StockRules}}{{if $i}}<hr>{{end}}
+  <div class="item rounded-none border-0{{if not .Enabled}} opacity-60{{end}}" data-size="sm" id="rule-{{.ID}}">
+    {{template "rule-toggle" (dict "Kind" "stock" "ID" .ID "On" .Enabled)}}
+    <section class="min-w-0">
+      <h3><a class="hover:underline" href="/stock/rules/{{.ID}}">{{.Name}}</a></h3>
+      <p class="truncate">{{range $j, $m := .Merchants}}{{if $j}}、{{end}}{{or (index $names $m) $m}} 整家{{end}}{{if and .Merchants .Products}}；{{end}}{{if .Products}}{{len .Products}} 款套餐{{end}}</p>
+    </section>
+    <aside class="gap-2">
+      {{if .PushSoldout}}<span class="badge" data-variant="outline">售罄也推送</span>{{end}}
+      <a class="btn" data-variant="ghost" data-size="icon-sm" href="/stock/rules/{{.ID}}" aria-label="编辑「{{.Name}}」">{{template "icon" "pencil"}}</a>
+      <button type="button" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="删除「{{.Name}}」" hx-post="/rules/stock/{{.ID}}/delete" hx-target="closest .item" hx-swap="outerHTML" hx-confirm="删除规则「{{.Name}}」？">{{template "icon" "trash"}}</button>
+    </aside>
+  </div>
 {{end}}
-
-{{define "stock-nav"}}
-<nav class="subnav" aria-label="补货">
-  <a href="/stock" {{if eq . "merchants"}}aria-current="page"{{end}}>商家</a>
-  <a href="/stock/watch" {{if eq . "watch"}}aria-current="page"{{end}}>我的关注</a>
-  <a href="/stock/history" {{if eq . "history"}}aria-current="page"{{end}}>补货记录</a>
-</nav>
-{{end}}
-
-{{define "stock"}}{{template "head" .}}
-{{with .Data}}
-{{template "stock-nav" "merchants"}}
-<header class="page-head">
-  <div>
-    <h1>商家</h1>
-    <p class="muted">订阅整个商家后，它的全部套餐补货都会推送给你；只想盯几个套餐，就进商家页单独关注。</p>
-  </div>
-  <div class="page-meta">
-    <span class="muted small">{{if .FetchedAt}}目录更新于 {{ago .FetchedAt}}{{else}}目录尚未获取{{end}}</span>
-    <button class="secondary outline small-btn" hx-post="/stock/refresh" hx-target="next .result">立即刷新</button><span class="result"></span>
-  </div>
-</header>
-{{if not .Cfg.Stock.Enabled}}<p class="notice">补货监控已停用，订阅和关注不会生效。<a href="/settings#stock">去开启</a></p>{{end}}
-{{if .Listening}}
-<p class="listen muted small">正在实时监听 {{len .Listening}} 个商家的补货事件（订阅的商家与关注套餐所属的商家），其余商家不请求事件接口。</p>
+</div>
 {{else}}
-<p class="listen muted small">还没有订阅或关注，目前不请求任何补货事件。</p>
+<div class="mb-6">{{template "empty" (dict "Icon" "package" "Title" "还没有补货规则" "Desc" "新建一条规则，选一家商家或其中几款套餐。" "Href" "/stock/rules/new" "Action" "新建规则")}}</div>
 {{end}}
 
-{{if or .Subscribed .Others}}
-  {{if .Subscribed}}
-  <h2 class="group-title">已订阅 <span class="muted">{{len .Subscribed}}</span></h2>
-  <div class="mgrid">{{range .Subscribed}}{{template "merchant-card" .}}{{end}}</div>
-  <h2 class="group-title">全部商家 <span class="muted">{{len .Others}}</span></h2>
-  {{end}}
-  <div class="mgrid">{{range .Others}}{{template "merchant-card" .}}{{end}}</div>
-{{else}}
-  <p class="empty">还没有商家目录。点“立即刷新”获取一次，之后每 30 分钟自动更新。</p>
-{{end}}
+<details class="card group gap-0! py-0!">
+  <summary class="w-full cursor-pointer justify-between px-6 py-5 font-medium"><span>补货设置 <span class="ms-2 text-sm font-normal text-muted-foreground">总开关、冷却与时效</span></span><span class="transition-transform group-open:rotate-180">{{template "icon" "chevron-down"}}</span></summary>
+  <form class="form px-6 pb-6" hx-post="/settings/stock" hx-swap="none">
+    <section class="grid gap-5 px-0!">
+      {{template "switch-field" (dict "Name" "enabled" "Label" "启用补货监控" "On" $cfg.Stock.Enabled)}}
+      <div class="grid gap-5 sm:grid-cols-2">
+        <div class="field"><label for="st-cd">冷却（分钟）</label><input type="number" id="st-cd" name="cooldown_min" min="0" value="{{$cfg.Stock.CooldownMin}}"><p>同一套餐推送补货后，这段时间内不再推送。</p></div>
+        <div class="field"><label for="st-stale">时效（分钟）</label><input type="number" id="st-stale" name="stale_min" min="1" value="{{$cfg.Stock.StaleMin}}"><p>断线恢复后，超过时效的事件只记录不推送。</p></div>
+      </div>
+    </section>
+    <footer class="mt-6 flex-wrap justify-between gap-3 border-t pt-4">
+      <button type="submit" class="btn">保存</button>
+      <span class="flex items-center gap-2 text-xs text-muted-foreground">商家目录每 30 分钟自动更新{{if .FetchedAt}}，上次 {{ago .FetchedAt}}{{end}}
+        <button type="button" class="btn" data-variant="ghost" data-size="sm" hx-post="/stock/refresh" hx-swap="none">{{template "icon" "refresh"}}立即更新</button></span>
+    </footer>
+  </form>
+</details>
 {{end}}
 {{template "foot" .}}{{end}}
 
-{{/* 商家详情 */}}
-{{define "product-table"}}
-<div id="product-table" class="table-wrap">
-<table class="striped">
-  <thead><tr><th>产品</th><th>配置</th><th>状态</th><th></th></tr></thead>
-  <tbody>
-  {{range .Products}}
-  <tr>
-    <td><a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{with lineLabel .Line}}<div class="muted small">{{.}}</div>{{end}}</td>
-    <td class="small">{{.SpecText}}</td>
-    <td class="nowrap">{{template "product-status" .}}</td>
-    <td class="nowrap">{{template "watch-btn" (dict "ID" .ID "Watching" (contains $.Watch .ID))}}</td>
-  </tr>
-  {{else}}<tr class="empty"><td colspan="4">没有符合条件的产品。</td></tr>{{end}}
-  </tbody>
-</table>
-</div>
-{{end}}
-
-{{define "product-status"}}{{if eq .Status "preorder"}}<span class="ev ev-restock">预订</span>{{else if .InStock}}<span class="ev ev-restock">有货</span>{{if .StockQty}} <span class="muted small">剩 {{deref .StockQty}}</span>{{end}}{{else if eq .Status "sold_out"}}<span class="ev ev-soldout">售罄</span>{{else}}<span class="ev ev-soldout">未知</span>{{end}}{{end}}
-
-{{define "merchant"}}{{template "head" .}}
-{{with .Data}}
-{{template "stock-nav" "merchants"}}
-<header class="page-head">
-  <div>
-    <p class="crumb"><a href="/stock">商家</a> /</p>
-    <h1>{{.M.Name}} <span class="mid">{{.M.ID}}</span></h1>
-    <p class="muted"><b class="num">{{.M.Products}}</b> 个套餐，<b class="num {{if gt .M.InStockNow 0}}up{{end}}">{{.M.InStockNow}}</b> 个有货 · StockPing 每 {{num .M.PollIntervalS}} 秒检测{{if .M.SourceDelayS}}，源站延迟 {{num .M.SourceDelayS}} 秒{{end}}</p>
+{{/* 新建 / 编辑补货规则。商家 → 套餐两级列表：勾商家表示整家，展开后可只勾其中几款。 */}}
+{{define "stock-rule-form"}}{{template "head" .}}
+{{with .Data}}{{$r := .Rule}}
+<nav class="mb-2 text-sm text-muted-foreground"><a class="hover:text-foreground" href="/stock">补货规则</a> / {{if .New}}新建{{else}}{{$r.Name}}{{end}}</nav>
+{{template "page-title" (dict "Title" (or (and .New "新建补货规则") "编辑补货规则"))}}
+<form class="form grid max-w-4xl gap-6" hx-post="/stock/rules/{{if .New}}new{{else}}{{$r.ID}}{{end}}" hx-swap="none">
+  <div class="card">
+    <header><h2>基本信息</h2></header>
+    <section class="grid gap-5 sm:grid-cols-[1fr_auto] sm:items-end">
+      <div class="field"><label for="s-name">名称</label><input type="text" id="s-name" name="name" value="{{$r.Name}}" placeholder="留空按所选内容自动命名"></div>
+      <div class="flex flex-wrap gap-6 sm:pb-2">
+        <label class="flex items-center gap-2 text-sm font-medium"><input type="checkbox" role="switch" class="input" name="enabled" {{if $r.Enabled}}checked{{end}}>启用</label>
+        <label class="flex items-center gap-2 text-sm font-medium"><input type="checkbox" role="switch" class="input" name="push_soldout" {{if $r.PushSoldout}}checked{{end}}>售罄也推送</label>
+      </div>
+    </section>
   </div>
-  <div class="page-meta">{{template "subscribe-btn" (dict "ID" .M.ID "On" .M.Subscribed "Large" true)}}</div>
-</header>
-<p class="muted small">{{if .M.Subscribed}}已订阅全店：任一套餐补货都会推送，下面的关注只是标记。{{else}}未订阅全店：只推送下面单独关注的套餐。{{end}}</p>
-<form class="toolbar" hx-get="/stock/m/{{.M.ID}}" hx-target="#product-table" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:300ms" onsubmit="return false">
-  <select name="status" aria-label="库存状态">
-    <option value="" {{if eq .Status ""}}selected{{end}}>全部状态</option>
-    <option value="in_stock" {{if eq .Status "in_stock"}}selected{{end}}>有货</option>
-    <option value="sold_out" {{if eq .Status "sold_out"}}selected{{end}}>售罄</option>
-    <option value="watched" {{if eq .Status "watched"}}selected{{end}}>已关注</option>
-  </select>
-  <input type="search" name="q" placeholder="搜索套餐或配置，如 HKG、2C2G" value="{{.Q}}" aria-label="搜索">
+
+  <div class="card picker">
+    <header>
+      <h2>选择商家与套餐</h2>
+      <p>勾选商家 = 整家所有套餐；展开商家可只勾其中几款。</p>
+    </header>
+    {{if .Tree}}
+    <section class="grid gap-3">
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div class="relative min-w-56 flex-1">
+          <span class="pointer-events-none absolute inset-y-0 start-3 flex items-center text-muted-foreground">{{template "icon" "search"}}</span>
+          <input type="search" class="input picker-search ps-9" placeholder="搜索商家、套餐或配置，如 DMIT、HKG、2C2G" aria-label="搜索商家或套餐">
+        </div>
+        <label class="flex items-center gap-2 text-sm"><input type="checkbox" class="input picker-instock">只看有货</label>
+        <span class="picker-count text-sm font-medium text-primary" aria-live="polite"></span>
+      </div>
+      <div class="picker-list max-h-[60vh] overflow-y-auto overscroll-contain rounded-lg border">
+      {{range .Tree}}{{$whole := inList .ID $r.Merchants}}
+        <details class="pm group/pm border-b last:border-b-0" data-merchant="{{.ID}}">
+          <summary class="sticky top-0 z-10 flex w-full items-center gap-3 bg-card px-3 py-2.5 hover:bg-muted/50 group-[.has-pick]/pm:bg-primary/5">
+            <input type="checkbox" class="input pm-check" name="merchants" value="{{.ID}}" {{if $whole}}checked{{end}} aria-label="整家：{{.Name}}">
+            <span class="font-medium">{{.Name}}</span>
+            <span class="pm-picked badge empty:hidden" data-variant="primary"></span>
+            <span class="ms-auto text-xs text-muted-foreground tabular-nums max-sm:hidden"><span class="{{if .InStockNow}}text-success{{end}}">{{.InStockNow}}</span> / {{len .Items}} 有货</span>
+            <span class="text-muted-foreground transition-transform group-open/pm:rotate-180">{{template "icon" "chevron-down"}}</span>
+          </summary>
+          <ul class="pb-1">
+          {{range .Items}}
+            <li data-q="{{.Name}} {{.Line}} {{.SpecText}}" {{if .InStock}}data-instock{{end}}>
+              <label class="grid cursor-pointer grid-cols-[auto_1fr_auto_auto] items-center gap-x-3 gap-y-0.5 py-2 ps-9 pe-3 text-sm hover:bg-muted/50 sm:grid-cols-[auto_minmax(0,1fr)_14rem_6rem_3.5rem]">
+                <input type="checkbox" class="input pp-check max-sm:row-span-2" name="products" value="{{.ID}}" {{if or $whole (inList .ID $r.Products)}}checked{{end}} {{if $whole}}disabled{{end}}>
+                <span class="min-w-0 max-sm:col-span-3">{{.Name}}{{with lineLabel .Line}} <span class="text-xs text-muted-foreground">{{.}}</span>{{end}}</span>
+                <span class="truncate text-xs text-muted-foreground">{{.SpecText}}</span>
+                <span class="text-end text-xs tabular-nums">{{.PriceText}}</span>
+                <span class="justify-self-end">{{template "product-status" .}}</span>
+              </label>
+            </li>
+          {{end}}
+          </ul>
+        </details>
+      {{end}}
+      </div>
+    </section>
+    {{else}}
+    <section>{{template "empty" (dict "Icon" "package" "Title" "商家目录还没有获取到" "Desc" "目录每 30 分钟自动更新，也可以在补货规则页底部的“补货设置”里点“立即更新”。")}}</section>
+    {{end}}
+    {{if .Missing}}
+    <footer class="border-t">
+      <div class="alert" role="status">{{template "icon" "alert"}}<h2>以下套餐在目录里已找不到</h2>
+        <section><p>可能已下架或改了 ID。取消勾选后保存即可移除。</p>
+          <div class="flex flex-wrap gap-2">{{range .Missing}}{{template "chip" (dict "Name" "products" "Value" . "Label" . "On" true)}}{{end}}</div>
+        </section>
+      </div>
+    </footer>
+    {{end}}
+  </div>
+
+  <div class="flex items-center gap-2">
+    <button type="submit" class="btn">保存规则</button>
+    <a class="btn" data-variant="ghost" href="/stock">取消</a>
+  </div>
 </form>
-{{template "product-table" .}}
-{{if .Groups}}
-<h2 class="group-title">最近事件</h2>
-<div class="table-wrap">
-<table class="striped">{{range .Groups}}{{template "stock-group" .}}{{end}}</table>
-</div>
-{{end}}
 {{end}}
 {{template "foot" .}}{{end}}
 
-{{/* 我的关注 */}}
-{{define "watch"}}{{template "head" .}}
-{{with .Data}}
-{{template "stock-nav" "watch"}}
-<header class="page-head">
-  <div>
-    <h1>我的关注</h1>
-    <p class="muted">单独关注的套餐补货时一定推送。状态随事件实时更新。</p>
-  </div>
-</header>
-<div class="table-wrap">
-<table class="striped">
-  <thead><tr><th>商家</th><th>产品</th><th>配置</th><th>状态</th><th></th></tr></thead>
-  <tbody>
-  {{range .Missing}}
-  <tr>
-    <td class="muted">—</td>
-    <td class="muted">{{.}}<div class="small">{{if $.Data.HasCatalog}}目录中已找不到该产品，可能已下架或改了 ID{{else}}目录尚未获取{{end}}</div></td>
-    <td></td>
-    <td class="nowrap"><span class="ev ev-soldout">{{if $.Data.HasCatalog}}已下架{{else}}未知{{end}}</span></td>
-    <td class="nowrap">{{template "watch-btn" (dict "ID" . "Watching" true)}}</td>
-  </tr>
-  {{end}}
-  {{range .Products}}
-  <tr>
-    <td class="nowrap"><a href="/stock/m/{{.Merchant}}">{{.MerchantName}}</a></td>
-    <td><a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{with lineLabel .Line}}<div class="muted small">{{.}}</div>{{end}}</td>
-    <td class="small">{{.SpecText}}</td>
-    <td class="nowrap">{{template "product-status" .}}</td>
-    <td class="nowrap">{{template "watch-btn" (dict "ID" .ID "Watching" true)}}</td>
-  </tr>
-  {{end}}
-  {{if and (not .Products) (not .Missing)}}<tr class="empty"><td colspan="5">还没有关注任何套餐。到<a href="/stock">商家</a>页进入某个商家，点“☆ 关注”。</td></tr>{{end}}
-  </tbody>
+{{define "stock-row"}}
+<tr>
+  <td class="ps-4 text-muted-foreground tabular-nums" title="{{fmtFull .TS}}">{{fmtTime .TS}}</td>
+  <td>{{if eq .Type "restock"}}<span class="badge" data-variant="success">补货</span>{{else}}<span class="badge" data-variant="secondary">售罄</span>{{end}}</td>
+  <td class="font-medium">{{.MerchantName}}</td>
+  <td class="whitespace-normal">
+    {{if .URL}}<a class="hover:underline" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{else}}{{.Name}}{{end}}
+    <div class="text-xs text-muted-foreground">{{.SpecText}}{{with .Price}} · {{.}}{{end}}{{with lineLabel .Line}} · {{.}}{{end}}</div>
+  </td>
+  <td class="max-w-64 whitespace-normal text-xs text-muted-foreground">{{if .StockQty}}剩 {{deref .StockQty}} · {{end}}{{if .InStockSec}}有货 {{dur .InStockSec}} · {{end}}{{.MatchReason}}</td>
+  <td class="pe-4">
+    {{if eq .PushStatus "sent"}}<span class="badge" data-variant="success">已推送</span>
+    {{else if eq .PushStatus "pending"}}<span class="badge" data-variant="warning" title="{{.PushError}}">待推送</span>
+    {{else if eq .PushStatus "dropped"}}<span class="badge" data-variant="secondary" title="{{.PushError}}">已丢弃</span>
+    {{else}}<span class="text-muted-foreground">—</span>{{end}}
+  </td>
+</tr>
+{{end}}
+
+{{define "stock-rows"}}
+{{range .Events}}{{template "stock-row" .}}{{end}}
+{{if .Next}}<tr class="hover:bg-transparent!"><td colspan="6" class="p-3"><button class="btn w-full" data-variant="outline" hx-get="/stock/history?view={{.Query.View}}&merchant={{.Query.Merchant}}&type={{.Query.Type}}&q={{.Query.Q}}&before={{.Next}}" hx-target="closest tr" hx-swap="outerHTML">加载更多</button></td></tr>{{end}}
+{{end}}
+
+{{define "stock-list"}}
+<div id="stock-list">
+{{if .Events}}
+<div class="table-container rounded-xl border bg-card">
+<table class="table stock-table">
+  <thead><tr><th class="ps-4">时间</th><th>事件</th><th>商家</th><th>套餐</th><th>说明</th><th class="pe-4">推送</th></tr></thead>
+  <tbody>{{template "stock-rows" .}}</tbody>
 </table>
 </div>
+{{else}}
+  {{if or .Query.Merchant .Query.Type .Query.Q}}{{template "empty" (dict "Icon" "search" "Title" "没有符合筛选条件的记录" "Desc" "换个商家或关键词试试。")}}
+  {{else if eq .Query.View "all"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有收到补货事件" "Desc" "只有启用的规则涉及的商家才会请求事件。")}}
+  {{else if eq .Query.View "matched"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有命中规则的补货事件" "Desc" "规则覆盖的套餐发生补货或售罄时会出现在这里。")}}
+  {{else}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有推送过补货通知" "Desc" "可以把范围切换到“命中规则”或“全部事件”看看。")}}{{end}}
 {{end}}
-{{template "foot" .}}{{end}}
+</div>
+{{end}}
 
-{{/* 补货记录 */}}
-{{define "events"}}{{template "head" .}}
+{{define "stock-history"}}{{template "head" .}}
+{{template "page-title" (dict "Title" "补货" "Desc" "收到的补货与售罄事件，保留 7 天。")}}
+{{template "stock-nav" .Tab}}
 {{with .Data}}
-{{template "stock-nav" "history"}}
-<header class="page-head">
-  <div>
-    <h1>补货记录</h1>
-    <p class="muted">只记录订阅商家和关注套餐所属商家的事件。同一商家 10 分钟内的变化合为一组。</p>
-  </div>
-</header>
-<form class="toolbar" hx-get="/stock/events" hx-target="#stock-table" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" onsubmit="return false">
-  <select name="merchant" aria-label="商家">
+<form class="toolbar mb-4 flex flex-wrap items-center gap-2" hx-get="/stock/history" hx-target="#stock-list" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" onsubmit="return false">
+  <select class="select h-9 w-auto" name="view" aria-label="范围">
+    <option value="" {{if eq .Query.View ""}}selected{{end}}>已推送</option>
+    <option value="matched" {{if eq .Query.View "matched"}}selected{{end}}>命中规则（含冷却、过期）</option>
+    <option value="all" {{if eq .Query.View "all"}}selected{{end}}>全部事件</option>
+  </select>
+  <select class="select h-9 w-auto" name="merchant" aria-label="商家">
     <option value="">全部商家</option>
     {{range .Merchants}}<option value="{{.ID}}" {{if eq $.Data.Query.Merchant .ID}}selected{{end}}>{{.Name}}</option>{{end}}
   </select>
-  <select name="type" aria-label="事件类型">
+  <select class="select h-9 w-auto" name="type" aria-label="事件类型">
     <option value="">补货与售罄</option>
     <option value="restock" {{if eq .Query.Type "restock"}}selected{{end}}>只看补货</option>
     <option value="soldout" {{if eq .Query.Type "soldout"}}selected{{end}}>只看售罄</option>
   </select>
-  <label class="inline"><input type="checkbox" name="matched" value="1" role="switch" {{if .Query.Matched}}checked{{end}}>只看会推送的</label>
-  <input type="search" name="q" placeholder="搜索产品、产品线、配置" value="{{.Query.Q}}" aria-label="搜索">
+  <input class="input h-9 min-w-48 flex-1" type="search" name="q" placeholder="搜索套餐、产品线、配置" value="{{.Query.Q}}" aria-label="搜索">
 </form>
-{{template "stock-table" .}}
+{{template "stock-list" .}}
 {{end}}
 {{template "foot" .}}{{end}}

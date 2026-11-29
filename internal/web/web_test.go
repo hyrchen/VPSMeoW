@@ -1,6 +1,20 @@
 package web
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hyrchen/VPSMeoW/internal/app"
+	"github.com/hyrchen/VPSMeoW/internal/config"
+	"github.com/hyrchen/VPSMeoW/internal/source"
+	"github.com/hyrchen/VPSMeoW/internal/store"
+)
 
 // 模板在运行时才解析，这里提前捕获语法错误和未定义的函数。
 func TestTemplatesParse(t *testing.T) {
@@ -8,9 +22,212 @@ func TestTemplatesParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"stock", "merchant", "watch", "events", "merchant-card", "product-table", "stock-table", "dash-stock", "settings", "dashboard", "items", "status", "digests", "digest-rows"} {
+	for _, name := range []string{"dashboard", "digests", "digest-settings", "digest-rows", "item-rules", "item-rule-form", "items-history",
+		"item-list", "stock-rules", "stock-rule-form", "stock-history", "stock-list", "stock-rows", "rule-toggle", "dialogs"} {
 		if s.tmpl.Lookup(name) == nil {
 			t.Errorf("缺少模板 %s", name)
+		}
+	}
+}
+
+// testSession 建一个带商家目录的服务并登录，返回 GET / POST 辅助函数。
+func testSession(t *testing.T) (*Server, func(path string) string, func(path string, form url.Values) *httptest.ResponseRecorder) {
+	t.Helper()
+	amt := 12.5
+	cat, _ := json.Marshal(app.Catalog{FetchedAt: time.Now(),
+		Merchants: []source.Merchant{{ID: "dmit", Name: "DMIT", Products: 2}, {ID: "bwh", Name: "BandwagonHost", Products: 1}},
+		Products: []source.Product{
+			{ID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", InStock: true, SpecText: "2C2G", Price: &source.Price{Amount: &amt, Text: "$12.5/月"}},
+			{ID: "dmit:2", Merchant: "dmit", MerchantName: "DMIT", Name: "HKG.Lite", Status: "sold_out"},
+			{ID: "bwh:9", Merchant: "bwh", MerchantName: "BandwagonHost", Name: "THE PLAN", Status: "sold_out"},
+		},
+	})
+	s := newTestServer(t, func(st *store.Store) { st.Set(context.Background(), "stock_catalog", string(cat)) })
+	h := s.Handler()
+	s.saveCredential(context.Background(), "admin", "secret")
+	cookies := post(h, "/login", url.Values{"username": {"admin"}, "password": {"secret"}}).Result().Cookies()
+	get := func(path string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d", path, w.Code)
+		}
+		return w.Body.String()
+	}
+	// htmx 表单请求：带 HX-Request，便于服务端返回 HX-Redirect。
+	hx := func(path string, form url.Values) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("HX-Request", "true")
+		req.RemoteAddr = "203.0.113.7:5555"
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	return s, get, hx
+}
+
+// 逐页渲染，捕获模板执行期的错误（字段名写错、函数参数不对等，解析阶段发现不了）。
+func TestPagesRender(t *testing.T) {
+	s, get, _ := testSession(t)
+	ctx := context.Background()
+	now := time.Now()
+	s.App.Store.InsertDigest(ctx, &store.Digest{CreatedAt: now, PeriodStart: now.Add(-time.Hour), PeriodEnd: now, ItemCount: 3, Content: "最新简报正文", Trigger: "schedule", PushStatus: store.PushPending})
+	s.App.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 1, Type: "restock", TS: now, ProductID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", Price: "$12.5/月", Matched: true, MatchReason: "DMIT 整家", PushStatus: store.PushSent})
+	s.App.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 2, Type: "soldout", TS: now, ProductID: "dmit:2", Merchant: "dmit", MerchantName: "DMIT", Name: "HKG.Lite", Matched: true, MatchReason: "DMIT 整家（售罄不推送）", PushStatus: store.PushNone})
+	s.App.UpdateConfig(ctx, func(c *config.Config) error {
+		c.StockRules = []config.StockRule{{ID: "s1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}}, {ID: "s2", Name: "老套餐", Enabled: false, Products: []string{"gone:9"}}}
+		return nil
+	})
+
+	dash := get("/")
+	for _, want := range []string{"接口状态", "NodeSeek", "AI 接口", "最新简报正文", "待重试", "docker logs", "user-menu", "dlg-account"} {
+		if !strings.Contains(dash, want) {
+			t.Errorf("总览缺少 %q", want)
+		}
+	}
+	for _, gone := range []string{`href="/settings"`, `href="/status"`, "最新命中", "live-dot"} {
+		if strings.Contains(dash, gone) {
+			t.Errorf("总览不应再包含 %q", gone)
+		}
+	}
+	if d := get("/digests"); !strings.Contains(d, "最新简报正文") || !strings.Contains(d, "立即生成") {
+		t.Error("简报历史页缺内容")
+	}
+	if d := get("/digests/settings"); !strings.Contains(d, "API Key") || !strings.Contains(d, "提示词") {
+		t.Error("简报设置页应包含 AI 接口与生成设置")
+	}
+	if r := get("/items"); !strings.Contains(r, "NodeSeek 补货与优惠") || !strings.Contains(r, "来源设置") {
+		t.Error("文章规则页应列出默认规则和来源设置")
+	}
+	get("/items/history")
+	get("/items/rules/new")
+	get("/items/rules/ns-default")
+	if r := get("/stock"); !strings.Contains(r, "DMIT 整家") || !strings.Contains(r, "补货设置") || strings.Contains(r, "mcard") {
+		t.Error("补货规则页应列出规则与补货设置，不再有商家卡片墙")
+	}
+	form := get("/stock/rules/s2")
+	for _, want := range []string{"BandwagonHost", "LAX.Pro", "$12.5/月", "gone:9", "目录里已找不到"} {
+		if !strings.Contains(form, want) {
+			t.Errorf("补货规则表单缺少 %q", want)
+		}
+	}
+	hist := get("/stock/history")
+	if !strings.Contains(hist, "LAX.Pro") || strings.Contains(hist, "HKG.Lite") {
+		t.Error("补货历史默认只显示已推送的")
+	}
+	if all := get("/stock/history?view=all&type=soldout"); !strings.Contains(all, "HKG.Lite") || strings.Contains(all, "LAX.Pro") {
+		t.Error("筛选全部事件里的售罄应只显示 HKG.Lite")
+	}
+	if m := get("/stock/history?merchant=bwh&view=all"); strings.Contains(m, "LAX.Pro") {
+		t.Error("按商家筛选无效")
+	}
+}
+
+func TestStockRuleCRUD(t *testing.T) {
+	s, _, hx := testSession(t)
+	// 新建：勾了 DMIT 整家，又单独勾了 dmit:1（应去重）和 bwh:9；名称留空自动命名。
+	w := hx("/stock/rules/new", url.Values{"enabled": {"on"}, "merchants": {"dmit"}, "products": {"dmit:1", "bwh:9"}})
+	if w.Header().Get("HX-Redirect") != "/stock" {
+		t.Fatalf("保存后应跳回规则列表: %d %s", w.Code, w.Body.String())
+	}
+	rules := s.App.Config().StockRules
+	if len(rules) != 1 || len(rules[0].Merchants) != 1 || len(rules[0].Products) != 1 || rules[0].Products[0] != "bwh:9" {
+		t.Fatalf("整家已覆盖的套餐不应重复保存: %+v", rules)
+	}
+	if rules[0].Name != "1 家商家、1 款套餐" {
+		t.Errorf("自动命名 = %q", rules[0].Name)
+	}
+	if got := s.App.Config().EventMerchants(); len(got) != 2 {
+		t.Errorf("监听商家 = %v", got)
+	}
+	id := rules[0].ID
+
+	// 编辑：只选两款 DMIT 套餐。
+	hx("/stock/rules/"+id, url.Values{"enabled": {"on"}, "products": {"dmit:1", "dmit:2"}})
+	if r := s.App.Config().StockRules[0]; r.Name != "DMIT 2 款" || len(r.Merchants) != 0 {
+		t.Errorf("编辑后 = %+v", r)
+	}
+	// 什么都不选：拒绝保存。
+	if w := hx("/stock/rules/"+id, url.Values{"name": {"空"}}); !strings.Contains(w.Body.String(), "至少要选") {
+		t.Errorf("空规则应拒绝: %s", w.Body.String())
+	}
+	// 开关与删除。
+	if w := hx("/rules/stock/"+id+"/toggle", nil); !strings.Contains(w.Body.String(), "toggle") || s.App.Config().StockRules[0].Enabled {
+		t.Error("开关应停用规则")
+	}
+	if len(s.App.Config().EventMerchants()) != 0 {
+		t.Error("停用后不应再监听")
+	}
+	hx("/rules/stock/"+id+"/delete", nil)
+	if len(s.App.Config().StockRules) != 0 {
+		t.Error("删除失败")
+	}
+	if w := hx("/rules/stock/nope/toggle", nil); w.Code != http.StatusNotFound {
+		t.Errorf("不存在的规则应 404，得到 %d", w.Code)
+	}
+}
+
+func TestItemRuleSave(t *testing.T) {
+	s, _, hx := testSession(t)
+	w := hx("/items/rules/new", url.Values{"name": {"黑五"}, "enabled": {"on"}, "action": {"digest"}, "sources": {"nodeseek", "gwvps"},
+		"scope": {"title"}, "keywords": {"黑五, 促销"}, "groups": {"家+人"}, "blocked": {"求购"}})
+	if w.Header().Get("HX-Redirect") != "/items" {
+		t.Fatalf("保存失败: %s", w.Body.String())
+	}
+	rules := s.App.Config().ItemRules
+	r := rules[len(rules)-1]
+	if r.Name != "黑五" || r.Push || len(r.Sources) != 2 || r.Match.Scope != "title" || len(r.Match.Keywords) != 2 ||
+		len(r.Match.Groups) != 1 || r.Match.Groups[0][1] != "人" || r.Match.Blocked[0] != "求购" {
+		t.Errorf("规则字段错误: %+v", r)
+	}
+	if w := hx("/items/rules/new", url.Values{"name": {"空"}}); !strings.Contains(w.Body.String(), "至少需要一个条件") {
+		t.Errorf("没有条件的规则应拒绝: %s", w.Body.String())
+	}
+	// 来源设置。
+	hx("/settings/feeds", url.Values{"nodeseek_enabled": {"on"}, "nodeseek_interval": {"30"}, "meowblog_interval": {"600"}, "gwvps_interval": {"900"}})
+	c := s.App.Config()
+	if !c.Feeds["nodeseek"].Enabled || c.Feeds["nodeseek"].IntervalSec != 30 || c.Feeds["meowblog"].Enabled {
+		t.Errorf("来源设置未生效: %+v", c.Feeds)
+	}
+}
+
+func TestChangePasswordRequiresCurrent(t *testing.T) {
+	s, _, hx := testSession(t)
+	form := url.Values{"username": {"root"}, "current": {"wrong"}, "password": {"n3w"}, "password2": {"n3w"}}
+	if w := hx("/actions/password", form); !strings.Contains(w.Body.String(), "当前密码不正确") {
+		t.Fatalf("当前密码错误应拒绝: %s", w.Body.String())
+	}
+	form.Set("current", "secret")
+	form.Set("password2", "different")
+	if w := hx("/actions/password", form); !strings.Contains(w.Body.String(), "不一致") {
+		t.Fatalf("两次密码不一致应拒绝: %s", w.Body.String())
+	}
+	form.Set("password2", "n3w")
+	if w := hx("/actions/password", form); !strings.Contains(w.Body.String(), `data-flash="success"`) {
+		t.Fatalf("应修改成功: %s", w.Body.String())
+	}
+	if c, _ := s.loadCredential(context.Background()); c.User != "root" {
+		t.Errorf("用户名未更新: %s", c.User)
+	}
+}
+
+func TestOldURLsRedirect(t *testing.T) {
+	s := newTestServer(t)
+	h := s.Handler()
+	for from, to := range map[string]string{"/status": "/", "/settings": "/", "/stock/watch": "/stock", "/items/list": "/items/history", "/stock/m/dmit": "/stock/rules/new"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, from, nil))
+		if w.Code != http.StatusMovedPermanently || w.Header().Get("Location") != to {
+			t.Errorf("%s 应跳转到 %s，得到 %d %s", from, to, w.Code, w.Header().Get("Location"))
 		}
 	}
 }

@@ -3,6 +3,8 @@
 package config
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -20,12 +22,18 @@ const (
 // FeedIDs 为文章类来源的固定顺序。
 var FeedIDs = []string{NodeSeek, MeowBlog, GWVPS}
 
+// Config 为全部运行配置。推送条件统一由规则列表决定：
+// 文章命中任一启用的 ItemRule 即为命中，补货事件命中任一启用的 StockRule 即推送。
 type Config struct {
 	Meow   Meow            `json:"meow"`
 	AI     AI              `json:"ai"`
 	Digest Digest          `json:"digest"`
 	Feeds  map[string]Feed `json:"feeds"`
 	Stock  Stock           `json:"stock"`
+	// ItemRules 为文章规则；StockRules 为补货规则。
+	// 字段缺失（旧版配置）时由 Parse 从旧的来源规则集与订阅 / 关注迁移而来。
+	ItemRules  []ItemRule  `json:"item_rules"`
+	StockRules []StockRule `json:"stock_rules"`
 }
 
 type Meow struct {
@@ -78,16 +86,13 @@ func (a AI) Ready() bool {
 	return a.Enabled && a.BaseURL != "" && a.APIKey != "" && a.Model != ""
 }
 
+// Feed 只保存来源的抓取设置；命中与推送由文章规则决定。
 type Feed struct {
 	Enabled     bool `json:"enabled"`
 	IntervalSec int  `json:"interval_sec"`
-	// Push：规则命中后单条推送到 MeoW；关闭时命中内容只进入页面和定时汇总。
-	Push bool `json:"push"`
-	// PassAll：忽略正向规则，全部视为命中（屏蔽词与版块过滤仍生效）。
-	PassAll bool  `json:"pass_all"`
-	Rules   Rules `json:"rules"`
 }
 
+// Rules 为一条文章规则里的匹配条件。
 type Rules struct {
 	Scope          string     `json:"scope"` // title | summary | all
 	Keywords       []string   `json:"keywords"`
@@ -104,16 +109,46 @@ func (r Rules) HasPositive() bool {
 	return len(r.Keywords)+len(r.Groups)+len(r.Regex)+len(r.Authors)+len(r.PushCategories) > 0
 }
 
-// Stock 为补货监控配置。只有订阅的商家和关注的产品才会请求事件、推送通知。
+// ItemRule 为一条文章规则：作用于选定来源，条件满足时按 Push 推送或只进简报。
+type ItemRule struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	// Sources 为作用的来源 ID，空表示全部来源。
+	Sources []string `json:"sources"`
+	// Push：命中后单条推送；false 时只进入文章历史与定时简报。
+	Push bool `json:"push"`
+	// PassAll：跳过正向条件，来源的新文章全部命中（屏蔽词与版块过滤仍生效）。
+	PassAll bool  `json:"pass_all"`
+	Match   Rules `json:"match"`
+}
+
+// AppliesTo 表示规则是否作用于该来源。
+func (r ItemRule) AppliesTo(source string) bool {
+	return len(r.Sources) == 0 || slices.Contains(r.Sources, source)
+}
+
+// StockRule 为一条补货规则：Merchants 中商家的全部套餐，以及 Products 中单独选定的套餐。
+type StockRule struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Enabled   bool     `json:"enabled"`
+	Merchants []string `json:"merchants"`
+	Products  []string `json:"products"`
+	// PushSoldout：售罄也推送；默认只推送补货。
+	PushSoldout bool `json:"push_soldout"`
+}
+
+// Covers 表示规则是否覆盖该产品（整家选中或单独选中）。
+func (r StockRule) Covers(merchant, product string) bool {
+	return slices.Contains(r.Merchants, merchant) || slices.Contains(r.Products, product)
+}
+
+// Stock 为补货监控的全局设置；推送哪些商家与套餐由补货规则决定。
 type Stock struct {
-	Enabled bool `json:"enabled"`
-	// Subscribed：订阅全店的商家 ID，这些商家任一产品补货都推送。
-	Subscribed []string `json:"subscribed"`
-	// Watch：单独关注的产品 ID，补货必定推送。
-	Watch       []string `json:"watch"`
-	PushSoldout bool     `json:"push_soldout"`
-	CooldownMin int      `json:"cooldown_min"`
-	StaleMin    int      `json:"stale_min"`
+	Enabled     bool `json:"enabled"`
+	CooldownMin int  `json:"cooldown_min"`
+	StaleMin    int  `json:"stale_min"`
 }
 
 // ProductMerchant 从产品 ID（形如 "dmit:253"）取出商家 ID。
@@ -122,15 +157,24 @@ func ProductMerchant(id string) string {
 	return m
 }
 
-// EventMerchants 返回需要请求事件的商家：订阅的商家加上关注产品所属商家，去重排序。
-func (s Stock) EventMerchants() []string {
-	set := map[string]bool{}
-	for _, m := range s.Subscribed {
-		set[m] = true
+// EventMerchants 返回需要请求补货事件的商家：启用的补货规则涉及的商家，去重排序。
+// 补货监控停用时为空，完全不请求事件接口。
+func (c *Config) EventMerchants() []string {
+	if !c.Stock.Enabled {
+		return nil
 	}
-	for _, id := range s.Watch {
-		if m := ProductMerchant(id); m != "" {
+	set := map[string]bool{}
+	for _, r := range c.StockRules {
+		if !r.Enabled {
+			continue
+		}
+		for _, m := range r.Merchants {
 			set[m] = true
+		}
+		for _, id := range r.Products {
+			if m := ProductMerchant(id); m != "" {
+				set[m] = true
+			}
 		}
 	}
 	out := make([]string, 0, len(set))
@@ -141,25 +185,53 @@ func (s Stock) EventMerchants() []string {
 	return out
 }
 
+// NewRuleID 生成规则 ID。
+func NewRuleID() string {
+	b := make([]byte, 6)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// ItemRule 按 ID 查找文章规则。
+func (c *Config) ItemRule(id string) (int, bool) {
+	i := slices.IndexFunc(c.ItemRules, func(r ItemRule) bool { return r.ID == id })
+	return i, i >= 0
+}
+
+// StockRule 按 ID 查找补货规则。
+func (c *Config) StockRule(id string) (int, bool) {
+	i := slices.IndexFunc(c.StockRules, func(r StockRule) bool { return r.ID == id })
+	return i, i >= 0
+}
+
+// defaultItemRules 为新安装的文章规则，与旧版默认行为一致。
+func defaultItemRules() []ItemRule {
+	return []ItemRule{
+		{ID: "ns-default", Name: "NodeSeek 补货与优惠", Enabled: true, Sources: []string{NodeSeek}, Push: true,
+			Match: Rules{Scope: "all", Keywords: []string{"补货", "库存", "上新", "新品", "黑五", "促销", "优惠"}}},
+		{ID: "mb-default", Name: "MeowVPS 全部文章", Enabled: true, Sources: []string{MeowBlog}, Push: true, PassAll: true, Match: Rules{Scope: "all"}},
+		// 国外VPS测评广告较多，默认只进简报、不单条推送。
+		{ID: "gw-default", Name: "国外VPS测评 只进简报", Enabled: true, Sources: []string{GWVPS}, PassAll: true, Match: Rules{Scope: "all"}},
+	}
+}
+
 func Defaults() *Config {
 	return &Config{
 		Meow:   Meow{NotifyErrors: true, NotifyStartup: true, HealthHours: 24},
 		AI:     AI{BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-chat", TimeoutSec: 60},
 		Digest: Digest{Times: []string{"09:00", "21:00"}, Prompt: DefaultDigestPrompt, Push: true, MaxItems: 120},
 		Feeds: map[string]Feed{
-			NodeSeek: {
-				Enabled: true, IntervalSec: 10, Push: true,
-				Rules: Rules{Scope: "all", Keywords: []string{"补货", "库存", "上新", "新品", "黑五", "促销", "优惠"}},
-			},
-			MeowBlog: {Enabled: true, IntervalSec: 600, Push: true, PassAll: true, Rules: Rules{Scope: "all"}},
-			// 国外VPS测评广告较多，默认只进汇总、不单条推送。
-			GWVPS: {Enabled: true, IntervalSec: 900, Push: false, PassAll: true, Rules: Rules{Scope: "all"}},
+			NodeSeek: {Enabled: true, IntervalSec: 10},
+			MeowBlog: {Enabled: true, IntervalSec: 600},
+			GWVPS:    {Enabled: true, IntervalSec: 900},
 		},
-		Stock: Stock{Enabled: true, CooldownMin: 10, StaleMin: 10},
+		Stock:      Stock{Enabled: true, CooldownMin: 10, StaleMin: 10},
+		ItemRules:  defaultItemRules(),
+		StockRules: []StockRule{},
 	}
 }
 
-// Clone 深拷贝配置，供设置页修改后整体替换。
+// Clone 深拷贝配置，供修改后整体替换。
 func (c *Config) Clone() *Config {
 	data, err := json.Marshal(c)
 	if err != nil {
@@ -172,7 +244,7 @@ func (c *Config) Clone() *Config {
 	return out
 }
 
-// Parse 把存储中的 JSON 合并到默认值上，再做校验。
+// Parse 把存储中的 JSON 合并到默认值上，迁移旧版字段，再做校验。
 func Parse(data []byte) (*Config, error) {
 	c := Defaults()
 	// encoding/json 解码到已有 map 时保留未出现的键，新增来源因此自动沿用默认值。
@@ -180,8 +252,9 @@ func Parse(data []byte) (*Config, error) {
 		if err := json.Unmarshal(data, c); err != nil {
 			return nil, fmt.Errorf("配置 JSON 无效: %w", err)
 		}
-		migrateStock(data, c)
-		migrateFeeds(data, c)
+		if err := migrateRules(data, c); err != nil {
+			return nil, err
+		}
 	}
 	if strings.TrimSpace(c.Digest.Prompt) == "" {
 		c.Digest.Prompt = DefaultDigestPrompt
@@ -189,45 +262,101 @@ func Parse(data []byte) (*Config, error) {
 	return c, c.Validate()
 }
 
-// migrateFeeds 兼容 v0.2.x 的旧来源配置：旧版没有 push 字段，按旧语义推断——
-// 不用 AI 或开启了降级推送的来源原本会推送，迁移为单条推送；否则只进汇总。
-func migrateFeeds(data []byte, c *Config) {
-	var old struct {
-		Feeds map[string]struct {
-			Push        *bool `json:"push"`
-			UseAI       bool  `json:"use_ai"`
-			DegradePush bool  `json:"degrade_push"`
-		} `json:"feeds"`
-	}
-	if json.Unmarshal(data, &old) != nil {
-		return
-	}
-	for id, f := range old.Feeds {
-		cur, ok := c.Feeds[id]
-		if !ok || f.Push != nil {
-			continue
-		}
-		cur.Push = !f.UseAI || f.DegradePush
-		c.Feeds[id] = cur
-	}
+// legacy 为规则化之前的配置字段（v0.1–v0.4）。
+type legacy struct {
+	ItemRules  *json.RawMessage `json:"item_rules"`
+	StockRules *json.RawMessage `json:"stock_rules"`
+	Feeds      map[string]struct {
+		Push        *bool `json:"push"`
+		UseAI       bool  `json:"use_ai"`
+		DegradePush bool  `json:"degrade_push"`
+		PassAll     bool  `json:"pass_all"`
+		Rules       Rules `json:"rules"`
+	} `json:"feeds"`
+	Stock struct {
+		Subscribed  *[]string `json:"subscribed"`
+		Watch       []string  `json:"watch"`
+		PushSoldout bool      `json:"push_soldout"`
+		Push        bool      `json:"push"`      // v0.1
+		Merchants   []string  `json:"merchants"` // v0.1
+	} `json:"stock"`
 }
 
-// migrateStock 兼容 v0.1.x 的旧补货配置：旧版在开启推送时按 merchants 过滤，
-// 这里把它们迁移为订阅商家。旧版未选商家表示“全部”，不再支持，迁移后为空。
-func migrateStock(data []byte, c *Config) {
-	var old struct {
-		Stock struct {
-			Subscribed *[]string `json:"subscribed"`
-			Push       bool      `json:"push"`
-			Merchants  []string  `json:"merchants"`
-		} `json:"stock"`
+var feedNames = map[string]string{NodeSeek: "NodeSeek", MeowBlog: "MeowVPS", GWVPS: "国外VPS测评"}
+
+// migrateRules 把旧版配置转换为规则，升级后推送行为保持不变：
+//   - 每个来源的规则集变成一条只作用于该来源的文章规则；旧版不单条推送的来源，规则动作为“只进简报”。
+//     旧版没有 push 字段（v0.2）时按旧语义推断：不用 AI 或开启了降级推送的来源原本会推送。
+//   - 每个订阅的商家变成一条整家规则；单独关注的套餐按商家合并成规则，已订阅整家的商家不再重复。
+//     v0.1 在开启推送时按 merchants 过滤，同样迁移为订阅。
+//
+// 新版字段已存在时不迁移，用户删光规则后也不会被旧字段复活。
+func migrateRules(data []byte, c *Config) error {
+	var old legacy
+	if err := json.Unmarshal(data, &old); err != nil {
+		return fmt.Errorf("配置 JSON 无效: %w", err)
 	}
-	if json.Unmarshal(data, &old) != nil || old.Stock.Subscribed != nil {
-		return
+	if old.ItemRules == nil && len(old.Feeds) > 0 {
+		var rules []ItemRule
+		for _, id := range FeedIDs {
+			f, ok := old.Feeds[id]
+			if !ok {
+				// 旧配置里没有这个来源：沿用该来源的默认规则。
+				for _, r := range defaultItemRules() {
+					if r.AppliesTo(id) && len(r.Sources) > 0 {
+						rules = append(rules, r)
+					}
+				}
+				continue
+			}
+			push := !f.UseAI || f.DegradePush
+			if f.Push != nil {
+				push = *f.Push
+			}
+			if f.Rules.Scope == "" {
+				f.Rules.Scope = "all"
+			}
+			if !f.PassAll && !f.Rules.HasPositive() {
+				continue // 旧版不会出现：未全部接收时至少有一条正向规则
+			}
+			rules = append(rules, ItemRule{ID: NewRuleID(), Name: feedNames[id] + " 规则", Enabled: true,
+				Sources: []string{id}, Push: push, PassAll: f.PassAll, Match: f.Rules})
+		}
+		c.ItemRules = rules
 	}
-	if old.Stock.Push {
-		c.Stock.Subscribed = old.Stock.Merchants
+	if old.StockRules == nil {
+		subscribed := old.Stock.Merchants
+		if old.Stock.Subscribed != nil {
+			subscribed = *old.Stock.Subscribed
+		} else if !old.Stock.Push {
+			subscribed = nil
+		}
+		var rules []StockRule
+		for _, m := range subscribed {
+			rules = append(rules, StockRule{ID: NewRuleID(), Name: m + " 整家", Enabled: true, Merchants: []string{m}, PushSoldout: old.Stock.PushSoldout})
+		}
+		byMerchant := map[string][]string{}
+		var order []string
+		for _, id := range old.Stock.Watch {
+			m := ProductMerchant(id)
+			if m == "" || slices.Contains(subscribed, m) {
+				continue
+			}
+			if _, ok := byMerchant[m]; !ok {
+				order = append(order, m)
+			}
+			byMerchant[m] = append(byMerchant[m], id)
+		}
+		for _, m := range order {
+			rules = append(rules, StockRule{ID: NewRuleID(), Name: fmt.Sprintf("%s 关注 %d 款", m, len(byMerchant[m])), Enabled: true,
+				Products: byMerchant[m], PushSoldout: old.Stock.PushSoldout})
+		}
+		if rules == nil {
+			rules = []StockRule{}
+		}
+		c.StockRules = rules
 	}
+	return nil
 }
 
 func (c *Config) Validate() error {
@@ -254,27 +383,78 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("缺少来源配置 %s", id)
 		}
 		if f.IntervalSec < 5 || f.IntervalSec > 86400 {
-			return fmt.Errorf("%s 轮询间隔必须在 5–86400 秒之间", id)
+			return fmt.Errorf("%s 轮询间隔必须在 5–86400 秒之间", feedNames[id])
 		}
-
-		switch f.Rules.Scope {
-		case "title", "summary", "all":
-		default:
-			return fmt.Errorf("%s 匹配范围只允许 title、summary、all", id)
+	}
+	ids := map[string]bool{}
+	for _, r := range c.ItemRules {
+		if err := r.Validate(); err != nil {
+			return err
 		}
-		for _, p := range f.Rules.Regex {
-			if _, err := regexp.Compile("(?i)" + p); err != nil {
-				return fmt.Errorf("%s 正则无效 %q: %v", id, p, err)
-			}
+		if ids[r.ID] {
+			return fmt.Errorf("规则 ID 重复：%s", r.ID)
 		}
+		ids[r.ID] = true
+	}
+	for _, r := range c.StockRules {
+		if err := r.Validate(); err != nil {
+			return err
+		}
+		if ids[r.ID] {
+			return fmt.Errorf("规则 ID 重复：%s", r.ID)
+		}
+		ids[r.ID] = true
 	}
 	s := c.Stock
 	if s.CooldownMin < 0 || s.StaleMin < 1 {
 		return fmt.Errorf("库存冷却时间不能为负数，过期时间至少 1 分钟")
 	}
-	for _, id := range s.Watch {
+	return nil
+}
+
+// Validate 校验一条文章规则。
+func (r ItemRule) Validate() error {
+	if r.ID == "" {
+		return fmt.Errorf("规则缺少 ID")
+	}
+	if strings.TrimSpace(r.Name) == "" {
+		return fmt.Errorf("规则名称不能为空")
+	}
+	for _, s := range r.Sources {
+		if !slices.Contains(FeedIDs, s) {
+			return fmt.Errorf("规则「%s」的来源 %q 不存在", r.Name, s)
+		}
+	}
+	switch r.Match.Scope {
+	case "title", "summary", "all":
+	default:
+		return fmt.Errorf("规则「%s」的匹配范围只允许 title、summary、all", r.Name)
+	}
+	if !r.PassAll && !r.Match.HasPositive() {
+		return fmt.Errorf("规则「%s」未勾选“全部接收”时至少需要一个条件", r.Name)
+	}
+	for _, p := range r.Match.Regex {
+		if _, err := regexp.Compile("(?i)" + p); err != nil {
+			return fmt.Errorf("规则「%s」的正则无效 %q: %v", r.Name, p, err)
+		}
+	}
+	return nil
+}
+
+// Validate 校验一条补货规则。
+func (r StockRule) Validate() error {
+	if r.ID == "" {
+		return fmt.Errorf("规则缺少 ID")
+	}
+	if strings.TrimSpace(r.Name) == "" {
+		return fmt.Errorf("规则名称不能为空")
+	}
+	if len(r.Merchants)+len(r.Products) == 0 {
+		return fmt.Errorf("规则「%s」至少要选一个商家或套餐", r.Name)
+	}
+	for _, id := range r.Products {
 		if ProductMerchant(id) == "" || !strings.Contains(id, ":") {
-			return fmt.Errorf("关注的产品 ID 格式无效 %q，应为 商家:编号", id)
+			return fmt.Errorf("规则「%s」的套餐 ID 格式无效 %q，应为 商家:编号", r.Name, id)
 		}
 	}
 	return nil

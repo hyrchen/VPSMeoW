@@ -13,13 +13,16 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/hyrchen/VPSMeoW/internal/app"
+	"github.com/hyrchen/VPSMeoW/internal/config"
+	"github.com/hyrchen/VPSMeoW/internal/filter"
 	"github.com/hyrchen/VPSMeoW/internal/source"
-	"github.com/hyrchen/VPSMeoW/internal/store"
 )
 
 //go:embed templates/*.html
@@ -38,6 +41,13 @@ const (
 type Server struct {
 	App  *app.App
 	tmpl *template.Template
+	// setupToken 为初始化管理员账号所需的一次性令牌，启动时随机生成并只打印到日志，
+	// 防止公网部署后第一个访问 /setup 的陌生人抢先创建账号。
+	setupToken string
+	limiter    *loginLimiter
+	// hashSem 限制同时进行的 PBKDF2 计算，避免并发登录请求打满 CPU。
+	hashSem chan struct{}
+	static  http.Handler
 }
 
 // assetVersion 为内嵌静态文件内容的短哈希，拼到资源 URL 上。
@@ -60,13 +70,29 @@ func New(a *app.App) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("模板解析失败: %w", err)
 	}
-	return &Server{App: a, tmpl: tmpl}, nil
+	s := &Server{App: a, tmpl: tmpl, limiter: newLoginLimiter(), hashSem: make(chan struct{}, 2)}
+	sub, _ := fs.Sub(staticFS, "static")
+	if s.static, err = newStaticHandler(sub); err != nil {
+		return nil, fmt.Errorf("加载静态资源失败: %w", err)
+	}
+	b := make([]byte, 12)
+	rand.Read(b)
+	s.setupToken = hex.EncodeToString(b)
+	if a != nil {
+		cred, err := s.loadCredential(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		if cred == nil {
+			slog.Warn("尚未创建管理员账号，初始化页需要以下令牌（每次启动重新生成）", "setup_token", s.setupToken)
+		}
+	}
+	return s, nil
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	static, _ := fs.Sub(staticFS, "static")
-	mux.Handle("GET /static/", http.StripPrefix("/static/", cacheStatic(http.FileServerFS(static))))
+	mux.Handle("GET /static/", http.StripPrefix("/static", s.static))
 
 	mux.HandleFunc("GET /setup", s.setupPage)
 	mux.HandleFunc("POST /setup", s.setupSubmit)
@@ -76,36 +102,40 @@ func (s *Server) Handler() http.Handler {
 	auth := func(h http.HandlerFunc) http.Handler { return s.requireAuth(h) }
 	mux.Handle("POST /logout", auth(s.logout))
 	mux.Handle("GET /{$}", auth(s.dashboard))
-	mux.Handle("GET /items", auth(s.itemsPage))
-	mux.Handle("GET /items/list", auth(s.itemsList))
+
+	mux.Handle("GET /digests", auth(s.digestsPage))
+	mux.Handle("GET /digests/settings", auth(s.digestSettingsPage))
+	mux.Handle("POST /digests/now", auth(s.digestNow))
+
+	mux.Handle("GET /items", auth(s.itemRulesPage))
+	mux.Handle("GET /items/history", auth(s.itemsHistory))
+	mux.Handle("GET /items/rules/{id}", auth(s.itemRuleForm))
+	mux.Handle("POST /items/rules/{id}", auth(s.itemRuleSave))
 	mux.Handle("GET /items/{id}", auth(s.itemRow))
-	mux.Handle("GET /stock", auth(s.stockPage))
-	mux.Handle("GET /stock/m/{id}", auth(s.merchantPage))
-	mux.Handle("GET /stock/watch", auth(s.watchPage))
-	mux.Handle("GET /stock/history", auth(s.eventsPage))
-	mux.Handle("GET /stock/events", auth(s.stockEvents))
-	mux.Handle("GET /stock/recent", auth(s.stockRecent))
-	mux.Handle("POST /stock/watch", auth(s.stockWatch))
-	mux.Handle("POST /stock/subscribe", auth(s.stockSubscribe))
+
+	mux.Handle("GET /stock", auth(s.stockRulesPage))
+	mux.Handle("GET /stock/history", auth(s.stockHistory))
+	mux.Handle("GET /stock/rules/{id}", auth(s.stockRuleForm))
+	mux.Handle("POST /stock/rules/{id}", auth(s.stockRuleSave))
 	mux.Handle("POST /stock/refresh", auth(s.stockRefresh))
-	mux.Handle("GET /settings", auth(s.settingsPage))
+
+	mux.Handle("POST /rules/{kind}/{id}/toggle", auth(s.ruleToggle))
+	mux.Handle("POST /rules/{kind}/{id}/delete", auth(s.ruleDelete))
 	mux.Handle("POST /settings/{section}", auth(s.settingsSave))
 	mux.Handle("POST /actions/test-push", auth(s.testPush))
 	mux.Handle("POST /actions/test-ai", auth(s.testAI))
 	mux.Handle("POST /actions/run/{id}", auth(s.runNow))
 	mux.Handle("POST /actions/password", auth(s.changePassword))
-	mux.Handle("GET /digests", auth(s.digestsPage))
-	mux.Handle("POST /digests/now", auth(s.digestNow))
-	mux.Handle("GET /status", auth(s.statusPage))
 	mux.Handle("GET /events", auth(s.sse))
+	// 旧版页面的地址保留跳转，避免书签 404。
+	for from, to := range map[string]string{
+		"/status": "/", "/settings": "/", "/items/list": "/items/history",
+		"/stock/watch": "/stock", "/stock/events": "/stock/history",
+	} {
+		mux.Handle("GET "+from, http.RedirectHandler(to, http.StatusMovedPermanently))
+	}
+	mux.Handle("GET /stock/m/{id}", http.RedirectHandler("/stock/rules/new", http.StatusMovedPermanently))
 	return securityHeaders(mux)
-}
-
-func cacheStatic(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		h.ServeHTTP(w, r)
-	})
 }
 
 func securityHeaders(h http.Handler) http.Handler {
@@ -157,6 +187,25 @@ func hashPassword(password string, salt []byte) []byte {
 		panic(err) // 参数固定，出错即程序缺陷
 	}
 	return key
+}
+
+// hashLimited 在并发上限内计算口令哈希；排队超过 5 秒或请求取消时返回 false。
+func (s *Server) hashLimited(ctx context.Context, password string, salt []byte) ([]byte, bool) {
+	t := time.NewTimer(5 * time.Second)
+	defer t.Stop()
+	select {
+	case s.hashSem <- struct{}{}:
+	case <-t.C:
+		return nil, false
+	case <-ctx.Done():
+		return nil, false
+	}
+	defer func() { <-s.hashSem }()
+	return hashPassword(password, salt), true
+}
+
+func waitMsg(d time.Duration) string {
+	return fmt.Sprintf("失败次数过多，请 %d 分钟后再试", int(d.Minutes())+1)
 }
 
 func (s *Server) saveCredential(ctx context.Context, user, password string) error {
@@ -227,7 +276,7 @@ func (s *Server) setupPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	s.render(w, "auth", map[string]any{"Setup": true})
+	s.render(w, "auth", map[string]any{"Setup": true, "Token": r.URL.Query().Get("token")})
 }
 
 func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
@@ -242,8 +291,22 @@ func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	user := strings.TrimSpace(r.FormValue("username"))
 	pass := r.FormValue("password")
+	ip := clientIP(r)
+	if wait := s.limiter.blocked(ip); wait > 0 {
+		w.WriteHeader(http.StatusTooManyRequests)
+		s.render(w, "auth", map[string]any{"Setup": true, "Username": user, "Error": waitMsg(wait)})
+		return
+	}
+	token := strings.TrimSpace(r.FormValue("token"))
+	if subtle.ConstantTimeCompare([]byte(token), []byte(s.setupToken)) != 1 {
+		s.limiter.fail(ip)
+		w.WriteHeader(http.StatusForbidden)
+		s.render(w, "auth", map[string]any{"Setup": true, "Username": user, "Error": "初始化令牌错误，请查看容器日志（docker logs vpsmeow）中的 setup_token"})
+		return
+	}
+	s.limiter.success(ip)
 	if user == "" || pass == "" || strings.Contains(user, ":") {
-		s.render(w, "auth", map[string]any{"Setup": true, "Error": "用户名和密码不能为空，用户名不能包含冒号"})
+		s.render(w, "auth", map[string]any{"Setup": true, "Token": token, "Error": "用户名和密码不能为空，用户名不能包含冒号"})
 		return
 	}
 	if err := s.saveCredential(r.Context(), user, pass); err != nil {
@@ -281,13 +344,26 @@ func (s *Server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := strings.TrimSpace(r.FormValue("username"))
-	hash := hashPassword(r.FormValue("password"), cred.Salt)
+	ip := clientIP(r)
+	if wait := s.limiter.blocked(ip); wait > 0 {
+		w.WriteHeader(http.StatusTooManyRequests)
+		s.render(w, "auth", map[string]any{"Error": waitMsg(wait), "Username": user})
+		return
+	}
+	hash, ok := s.hashLimited(r.Context(), r.FormValue("password"), cred.Salt)
+	if !ok {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		s.render(w, "auth", map[string]any{"Error": "登录请求过多，请稍后再试", "Username": user})
+		return
+	}
 	if subtle.ConstantTimeCompare([]byte(user), []byte(cred.User)) != 1 || subtle.ConstantTimeCompare(hash, cred.Hash) != 1 {
-		time.Sleep(500 * time.Millisecond) // 简单拖慢暴力尝试
+		s.limiter.fail(ip)
+		s.App.Log("warn", "web", "登录失败，来源 "+ip)
 		w.WriteHeader(http.StatusUnauthorized)
 		s.render(w, "auth", map[string]any{"Error": "用户名或密码错误", "Username": user})
 		return
 	}
+	s.limiter.success(ip)
 	if err := s.startSession(w, r); err != nil {
 		s.fail(w, err)
 		return
@@ -303,13 +379,40 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	redirect(w, r, "/login")
 }
 
+// changePassword 修改账号与密码（用户胶囊里的弹框）。需要先验证当前密码：
+// 只拿到会话 Cookie 的人不能借此改掉密码、把主人锁在外面。
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	user := strings.TrimSpace(r.FormValue("username"))
 	pass := r.FormValue("password")
 	if user == "" || pass == "" || strings.Contains(user, ":") {
-		s.flash(w, false, "用户名和密码不能为空，用户名不能包含冒号")
+		s.flash(w, false, "用户名和新密码不能为空，用户名不能包含冒号")
 		return
 	}
+	if pass != r.FormValue("password2") {
+		s.flash(w, false, "两次输入的新密码不一致")
+		return
+	}
+	cred, err := s.loadCredential(r.Context())
+	if err != nil || cred == nil {
+		s.flash(w, false, "读取账号失败")
+		return
+	}
+	ip := clientIP(r)
+	if wait := s.limiter.blocked(ip); wait > 0 {
+		s.flash(w, false, waitMsg(wait))
+		return
+	}
+	hash, ok := s.hashLimited(r.Context(), r.FormValue("current"), cred.Salt)
+	if !ok {
+		s.flash(w, false, "请求过多，请稍后再试")
+		return
+	}
+	if subtle.ConstantTimeCompare(hash, cred.Hash) != 1 {
+		s.limiter.fail(ip)
+		s.flash(w, false, "当前密码不正确")
+		return
+	}
+	s.limiter.success(ip)
 	if err := s.saveCredential(r.Context(), user, pass); err != nil {
 		s.flash(w, false, err.Error())
 		return
@@ -323,6 +426,8 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		s.flash(w, false, err.Error())
 		return
 	}
+	// 用户名可能变了，刷新页面让胶囊显示新名字。
+	w.Header().Set("HX-Refresh", "true")
 	s.flash(w, true, "账号已更新")
 }
 
@@ -357,7 +462,13 @@ var funcs = template.FuncMap{
 		}
 		return t.In(app.CST).Format("2006-01-02 15:04:05")
 	},
-	"hm":    func(t time.Time) string { return t.In(app.CST).Format("15:04") },
+	"hm": func(t time.Time) string { return t.In(app.CST).Format("15:04") },
+	// sameDay 判断 t 是否为今天（北京时间）。
+	"sameDay": func(t time.Time) bool {
+		return t.In(app.CST).Format("2006-01-02") == time.Now().In(app.CST).Format("2006-01-02")
+	},
+	// why 把命中原因转成“家+人（组合词）”这种读法。
+	"why":   filter.Describe,
 	"asset": func(name string) string { return "/static/" + name + "?v=" + assetVersion },
 	// dur 把有货持续秒数格式化为“38 分”“2 小时 5 分”这类短文本。
 	"dur": func(p *int64) string {
@@ -377,16 +488,69 @@ var funcs = template.FuncMap{
 	"sameMinute": func(a, b time.Time) bool {
 		return a.In(app.CST).Format("01-02 15:04") == b.In(app.CST).Format("01-02 15:04")
 	},
-	// preview 列出组内前 n 个产品名，其余以“等”收尾。
-	"preview": func(events []*store.StockEvent, n int) string {
-		var names []string
-		for i, e := range events {
-			if i == n {
-				return strings.Join(names, "、") + " 等"
+	// sourceNames 把来源 ID 列表转成显示名；空列表表示全部来源。
+	"sourceNames": func(ids []string) string {
+		if len(ids) == 0 {
+			return "全部来源"
+		}
+		names := make([]string, len(ids))
+		for i, id := range ids {
+			names[i] = id
+			if f := source.FeedByID(id); f != nil {
+				names[i] = f.Name
 			}
-			names = append(names, e.Name)
 		}
 		return strings.Join(names, "、")
+	},
+	// matchSummary 概括一条文章规则的条件，用于规则列表。
+	"matchSummary": func(r config.ItemRule) string {
+		if r.PassAll {
+			s := "全部接收"
+			if len(r.Match.Blocked) > 0 {
+				s += fmt.Sprintf("，屏蔽 %d 个词", len(r.Match.Blocked))
+			}
+			return s
+		}
+		var parts []string
+		add := func(label string, v []string) {
+			if len(v) == 0 {
+				return
+			}
+			s := strings.Join(v[:min(len(v), 4)], "、")
+			if len(v) > 4 {
+				s += fmt.Sprintf(" 等 %d 个", len(v))
+			}
+			parts = append(parts, label+"："+s)
+		}
+		add("关键词", r.Match.Keywords)
+		groups := make([]string, len(r.Match.Groups))
+		for i, g := range r.Match.Groups {
+			groups[i] = strings.Join(g, "+")
+		}
+		add("组合词", groups)
+		add("正则", r.Match.Regex)
+		add("作者", r.Match.Authors)
+		add("版块", r.Match.PushCategories)
+		if len(r.Match.Blocked) > 0 {
+			parts = append(parts, fmt.Sprintf("屏蔽 %d 个词", len(r.Match.Blocked)))
+		}
+		return strings.Join(parts, "；")
+	},
+	"inList": func(v string, list []string) bool { return slices.Contains(list, v) },
+	// tabs 构造子导航：tabs 地址1 名称1 是否当前1 地址2 ……
+	"tabs": func(kv ...any) [][]any {
+		var out [][]any
+		for i := 0; i+2 < len(kv); i += 3 {
+			out = append(out, []any{kv[i], kv[i+1], kv[i+2]})
+		}
+		return out
+	},
+	// initial 取用户名首字（按字符而不是字节），用作头像。
+	"initial": func(s string) string {
+		for _, r := range s {
+			return strings.ToUpper(string(r))
+		}
+		return "?"
 	},
 	"ago": func(t time.Time) string {
 		if t.IsZero() {

@@ -2,10 +2,10 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,10 +16,24 @@ import (
 	"github.com/hyrchen/VPSMeoW/internal/store"
 )
 
+// page 为整页模板的公共数据。Tab 为页面内的子页（rules / history / settings），
+// User 为右上角用户胶囊显示的用户名。
 type page struct {
 	Title  string
 	Active string
+	Tab    string
+	User   string
+	Cfg    *config.Config
 	Data   any
+}
+
+// renderPage 渲染整页，补齐用户名与配置。
+func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, name string, p page) {
+	if cred, err := s.loadCredential(r.Context()); err == nil && cred != nil {
+		p.User = cred.User
+	}
+	p.Cfg = s.App.Config()
+	s.render(w, name, p)
 }
 
 func (s *Server) dayStart() time.Time {
@@ -28,20 +42,12 @@ func (s *Server) dayStart() time.Time {
 }
 
 // ---- 总览 ----
+//
+// 只显示今日数据、各来源与接口状态、最新一条简报；运行日志用 docker logs 查看。
 
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	counts, err := s.App.Store.TodayCounts(ctx, s.dayStart())
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	items, err := s.App.Store.ListItems(ctx, store.ItemQuery{View: "matched", Limit: 15})
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	stock, err := s.recentStock(ctx)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -52,31 +58,37 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.App.Config()
-	s.render(w, "dashboard", page{Title: "总览", Active: "dashboard", Data: map[string]any{
-		"Counts": counts, "Items": items, "Stock": stock, "Statuses": s.App.Statuses(),
-		"Digest": digest, "NextDigest": s.App.NextDigest(), "Cfg": cfg, "NeedSetup": cfg.Meow.Nickname == "",
+	s.renderPage(w, r, "dashboard", page{Title: "总览", Active: "dashboard", Data: map[string]any{
+		"Counts": counts, "Statuses": s.App.Statuses(), "Digest": digest, "NextDigest": s.App.NextDigest(),
+		"NeedSetup": cfg.Meow.Nickname == "",
 	}})
 }
 
-// ---- 汇总 ----
+// ---- 简报 ----
+
+const digestPageSize = 10
 
 func (s *Server) digestsPage(w http.ResponseWriter, r *http.Request) {
 	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
-	list, err := s.App.Store.ListDigests(r.Context(), before, 20)
+	list, err := s.App.Store.ListDigests(r.Context(), before, digestPageSize)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	var next int64
-	if len(list) == 20 {
+	if len(list) == digestPageSize {
 		next = list[len(list)-1].ID
 	}
-	data := map[string]any{"Digests": list, "Next": next, "Cfg": s.App.Config(), "NextDigest": s.App.NextDigest()}
-	if before > 0 {
+	data := map[string]any{"Digests": list, "Next": next, "NextDigest": s.App.NextDigest()}
+	if before > 0 { // “加载更早的简报”
 		s.render(w, "digest-rows", data)
 		return
 	}
-	s.render(w, "digests", page{Title: "简报", Active: "digests", Data: data})
+	s.renderPage(w, r, "digests", page{Title: "简报", Active: "digests", Tab: "history", Data: data})
+}
+
+func (s *Server) digestSettingsPage(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, r, "digest-settings", page{Title: "简报设置", Active: "digests", Tab: "settings", Data: map[string]any{"NextDigest": s.App.NextDigest()}})
 }
 
 // digestNow 立即生成一次汇总。
@@ -94,7 +106,7 @@ func (s *Server) digestNow(w http.ResponseWriter, r *http.Request) {
 	s.flash(w, true, "已生成")
 }
 
-// ---- 信息流 ----
+// ---- 文章 ----
 
 func parseItemQuery(r *http.Request) store.ItemQuery {
 	q := r.URL.Query()
@@ -117,36 +129,26 @@ func (s *Server) itemsData(ctx context.Context, q store.ItemQuery) (map[string]a
 	return map[string]any{"Items": items, "Next": next, "Query": q}, nil
 }
 
-func (s *Server) itemsPage(w http.ResponseWriter, r *http.Request) {
+// itemsHistory 文章历史。筛选与翻页由 htmx 请求同一地址，只返回列表片段，
+// 并通过 HX-Replace-Url 同步地址栏，刷新、后退和分享都能得到完整页面。
+func (s *Server) itemsHistory(w http.ResponseWriter, r *http.Request) {
 	q := parseItemQuery(r)
 	data, err := s.itemsData(r.Context(), q)
 	if err != nil {
 		s.fail(w, err)
+		return
+	}
+	if r.Header.Get("HX-Request") == "true" {
+		if q.Before > 0 {
+			s.render(w, "item-rows", data)
+			return
+		}
+		w.Header().Set("HX-Replace-Url", "/items/history?"+r.URL.RawQuery)
+		s.render(w, "item-list", data)
 		return
 	}
 	data["Feeds"] = source.Feeds
-	s.render(w, "items", page{Title: "信息流", Active: "items", Data: data})
-}
-
-// itemsList 返回列表片段（筛选、翻页由 htmx 请求）。
-// 筛选后通过 HX-Replace-Url 把地址栏换成完整页面地址，刷新、后退和分享都能得到完整页面。
-func (s *Server) itemsList(w http.ResponseWriter, r *http.Request) {
-	q := parseItemQuery(r)
-	if r.Header.Get("HX-Request") != "true" {
-		http.Redirect(w, r, "/items?"+r.URL.RawQuery, http.StatusSeeOther)
-		return
-	}
-	data, err := s.itemsData(r.Context(), q)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	if q.Before > 0 {
-		s.render(w, "item-rows", data)
-		return
-	}
-	w.Header().Set("HX-Replace-Url", "/items?"+r.URL.RawQuery)
-	s.render(w, "item-list", data)
+	s.renderPage(w, r, "items-history", page{Title: "文章历史", Active: "items", Tab: "history", Data: data})
 }
 
 // itemRow 返回单条片段，供 SSE 新事件插入。
@@ -164,189 +166,177 @@ func (s *Server) itemRow(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "item-card", it)
 }
 
-// ---- 库存（补货监控） ----
-//
-// 页面数据全部来自本地目录（低频刷新）和本地事件库，打开页面不会请求 StockPing。
-
-// stockPage 商家卡片墙。
-func (s *Server) stockPage(w http.ResponseWriter, r *http.Request) {
-	cat := s.App.CatalogSnapshot()
-	views := s.App.MerchantViews()
-	cfg := s.App.Config()
-	var subscribed, others []app.MerchantView
-	for _, v := range views {
-		if v.Subscribed {
-			subscribed = append(subscribed, v)
-		} else {
-			others = append(others, v)
-		}
-	}
-	data := map[string]any{
-		"Subscribed": subscribed, "Others": others, "Cfg": cfg,
-		"WatchCount": len(cfg.Stock.Watch), "Listening": cfg.Stock.EventMerchants(),
-	}
-	if cat != nil {
-		data["FetchedAt"] = cat.FetchedAt
-	}
-	s.render(w, "stock", page{Title: "补货", Active: "stock", Data: data})
+func (s *Server) itemRulesPage(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, r, "item-rules", page{Title: "文章规则", Active: "items", Tab: "rules", Data: map[string]any{"Feeds": source.Feeds}})
 }
 
-// stockSubscribe 订阅 / 取消订阅商家全店，返回更新后的卡片。
-func (s *Server) stockSubscribe(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.FormValue("id"))
-	if id == "" {
-		http.Error(w, "缺少商家 ID", http.StatusBadRequest)
-		return
-	}
-	cfg := s.App.Config().Clone()
-	on := !slices.Contains(cfg.Stock.Subscribed, id)
-	if on {
-		cfg.Stock.Subscribed = append(cfg.Stock.Subscribed, id)
-	} else {
-		cfg.Stock.Subscribed = slices.DeleteFunc(cfg.Stock.Subscribed, func(x string) bool { return x == id })
-	}
-	if err := s.App.SaveConfig(r.Context(), cfg); err != nil {
-		s.fail(w, err)
-		return
-	}
-	s.App.Log("info", "stock", fmt.Sprintf("%s订阅 %s", map[bool]string{true: "", false: "取消"}[on], s.App.MerchantName(id)))
-	if r.FormValue("view") == "button" {
-		s.render(w, "subscribe-btn", map[string]any{"ID": id, "On": on, "Large": true})
-		return
-	}
-	for _, v := range s.App.MerchantViews() {
-		if v.ID == id {
-			s.render(w, "merchant-card", v)
+// itemRuleForm 新建（id 为 new）或编辑文章规则。
+func (s *Server) itemRuleForm(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rule := config.ItemRule{Enabled: true, Push: true, Match: config.Rules{Scope: "all"}}
+	if id != "new" {
+		cfg := s.App.Config()
+		i, ok := cfg.ItemRule(id)
+		if !ok {
+			http.NotFound(w, r)
 			return
 		}
+		rule = cfg.ItemRules[i]
 	}
-	http.NotFound(w, r)
-}
-
-// productFilter 按状态与关键词筛选产品。
-func productFilter(products []source.Product, status, q string, watched map[string]bool) []source.Product {
-	q = strings.ToLower(strings.TrimSpace(q))
-	var out []source.Product
-	for _, p := range products {
-		switch status {
-		case "in_stock":
-			if !p.InStock {
-				continue
-			}
-		case "sold_out":
-			if p.InStock {
-				continue
-			}
-		case "watched":
-			if !watched[p.ID] {
-				continue
-			}
-		}
-		if q != "" && !strings.Contains(strings.ToLower(p.MerchantName+" "+p.Line+" "+p.Name+" "+p.SpecText+" "+p.ID), q) {
-			continue
-		}
-		out = append(out, p)
-	}
-	// 已关注优先，其次有货，最后售罄；同级按名称。
-	rank := func(p source.Product) int {
-		switch {
-		case watched[p.ID]:
-			return 0
-		case p.InStock:
-			return 1
-		default:
-			return 2
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if ri, rj := rank(out[i]), rank(out[j]); ri != rj {
-			return ri < rj
-		}
-		if out[i].MerchantName != out[j].MerchantName {
-			return out[i].MerchantName < out[j].MerchantName
-		}
-		return out[i].Name < out[j].Name
-	})
-	return out
-}
-
-func (s *Server) watchedSet() map[string]bool {
-	m := map[string]bool{}
-	for _, id := range s.App.Config().Stock.Watch {
-		m[id] = true
-	}
-	return m
-}
-
-// merchantPage 商家详情：全部产品，可逐个关注。
-func (s *Server) merchantPage(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	var view *app.MerchantView
-	for _, v := range s.App.MerchantViews() {
-		if v.ID == id {
-			view = &v
-			break
-		}
-	}
-	if view == nil {
-		http.NotFound(w, r)
-		return
-	}
-	q := r.URL.Query()
-	products := productFilter(s.App.Products(id), q.Get("status"), q.Get("q"), s.watchedSet())
-	events, err := s.App.Store.ListStockEvents(r.Context(), store.StockQuery{Merchant: id, Limit: 30})
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	data := map[string]any{
-		"M": view, "Products": products, "Status": q.Get("status"), "Q": q.Get("q"),
-		"Groups": store.GroupStock(events, groupWindow), "Watch": s.App.Config().Stock.Watch,
-	}
-	if r.Header.Get("HX-Request") == "true" && r.URL.Query().Has("status") {
-		s.render(w, "product-table", data)
-		return
-	}
-	s.render(w, "merchant", page{Title: view.Name, Active: "stock", Data: data})
-}
-
-// watchPage 我的关注：所有单独关注的产品与当前状态。
-func (s *Server) watchPage(w http.ResponseWriter, r *http.Request) {
-	cfg := s.App.Config()
-	var products []source.Product
-	var missing []string
-	for _, id := range cfg.Stock.Watch {
-		if p, ok := s.App.Product(id); ok {
-			products = append(products, p)
-		} else {
-			missing = append(missing, id)
-		}
-	}
-	products = productFilter(products, "", "", s.watchedSet())
-	s.render(w, "watch", page{Title: "我的关注", Active: "stock", Data: map[string]any{
-		"Products": products, "Missing": missing, "HasCatalog": s.App.CatalogSnapshot() != nil,
+	s.renderPage(w, r, "item-rule-form", page{Title: "文章规则", Active: "items", Tab: "rules", Data: map[string]any{
+		"Rule": rule, "New": id == "new", "Feeds": source.Feeds, "NodeSeek": source.NodeSeekFeed,
 	}})
 }
 
-// stockWatch 关注 / 取消关注单个产品。
-func (s *Server) stockWatch(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.FormValue("id"))
-	if id == "" {
-		http.Error(w, "缺少产品 ID", http.StatusBadRequest)
+func (s *Server) itemRuleSave(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		s.flash(w, false, err.Error())
 		return
 	}
-	cfg := s.App.Config().Clone()
-	watching := slices.Contains(cfg.Stock.Watch, id)
-	if watching {
-		cfg.Stock.Watch = slices.DeleteFunc(cfg.Stock.Watch, func(x string) bool { return x == id })
-	} else {
-		cfg.Stock.Watch = append(cfg.Stock.Watch, id)
+	id := r.PathValue("id")
+	rule := config.ItemRule{
+		Name: strings.TrimSpace(r.FormValue("name")), Enabled: checked(r, "enabled"), Push: r.FormValue("action") == "push",
+		Sources: r.Form["sources"], PassAll: checked(r, "pass_all"),
+		Match: config.Rules{
+			Scope: r.FormValue("scope"), Keywords: splitLines(r.FormValue("keywords")), Regex: splitRawLines(r.FormValue("regex")),
+			Authors: splitLines(r.FormValue("authors")), PushCategories: r.Form["push_categories"], Categories: r.Form["categories"],
+			Blocked: splitLines(r.FormValue("blocked")), Groups: parseGroups(r.FormValue("groups")),
+		},
 	}
-	if err := s.App.SaveConfig(r.Context(), cfg); err != nil {
-		s.fail(w, err)
+	if rule.Match.Scope == "" {
+		rule.Match.Scope = "all"
+	}
+	_, err := s.App.UpdateConfig(r.Context(), func(c *config.Config) error {
+		if id == "new" {
+			rule.ID = config.NewRuleID()
+			c.ItemRules = append(c.ItemRules, rule)
+			return nil
+		}
+		i, ok := c.ItemRule(id)
+		if !ok {
+			return errNoRule
+		}
+		rule.ID = id
+		c.ItemRules[i] = rule
+		return nil
+	})
+	if err != nil {
+		s.flash(w, false, err.Error())
 		return
 	}
-	s.render(w, "watch-btn", map[string]any{"ID": id, "Watching": !watching})
+	s.App.Log("info", "web", "已保存文章规则："+rule.Name)
+	redirect(w, r, "/items")
+}
+
+// ---- 补货 ----
+//
+// 页面数据全部来自本地：目录每 30 分钟预取一次并缓存，历史来自本地事件库，打开页面不请求 StockPing。
+
+func (s *Server) stockRulesPage(w http.ResponseWriter, r *http.Request) {
+	cat := s.App.CatalogSnapshot()
+	names := map[string]string{}
+	if cat != nil {
+		for _, m := range cat.Merchants {
+			names[m.ID] = m.Name
+		}
+	}
+	data := map[string]any{"MerchantNames": names, "Listening": s.App.Config().EventMerchants()}
+	if cat != nil {
+		data["FetchedAt"] = cat.FetchedAt
+	}
+	s.renderPage(w, r, "stock-rules", page{Title: "补货规则", Active: "stock", Tab: "rules", Data: data})
+}
+
+// stockRuleForm 新建（id 为 new）或编辑补货规则。选择器为商家 → 套餐两级列表，数据来自预取的目录。
+func (s *Server) stockRuleForm(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rule := config.StockRule{Enabled: true}
+	if id != "new" {
+		cfg := s.App.Config()
+		i, ok := cfg.StockRule(id)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		rule = cfg.StockRules[i]
+	}
+	tree := s.App.CatalogTree()
+	// 规则里选了、但目录里已找不到的套餐（下架或改了 ID），单独列出，方便取消。
+	known := map[string]bool{}
+	for _, m := range tree {
+		for _, p := range m.Items {
+			known[p.ID] = true
+		}
+	}
+	var missing []string
+	for _, p := range rule.Products {
+		if !known[p] {
+			missing = append(missing, p)
+		}
+	}
+	data := map[string]any{"Rule": rule, "New": id == "new", "Tree": tree, "Missing": missing}
+	if cat := s.App.CatalogSnapshot(); cat != nil {
+		data["FetchedAt"] = cat.FetchedAt
+	}
+	s.renderPage(w, r, "stock-rule-form", page{Title: "补货规则", Active: "stock", Tab: "rules", Data: data})
+}
+
+func (s *Server) stockRuleSave(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	merchants := r.Form["merchants"]
+	// 整家选中的商家，单独勾选的套餐已被覆盖，不再重复保存。
+	var products []string
+	for _, p := range r.Form["products"] {
+		if !slices.Contains(merchants, config.ProductMerchant(p)) && !slices.Contains(products, p) {
+			products = append(products, p)
+		}
+	}
+	rule := config.StockRule{
+		Name: strings.TrimSpace(r.FormValue("name")), Enabled: checked(r, "enabled"), PushSoldout: checked(r, "push_soldout"),
+		Merchants: slices.Compact(merchants), Products: products,
+	}
+	if rule.Name == "" {
+		rule.Name = s.defaultStockRuleName(rule)
+	}
+	_, err := s.App.UpdateConfig(r.Context(), func(c *config.Config) error {
+		if id == "new" {
+			rule.ID = config.NewRuleID()
+			c.StockRules = append(c.StockRules, rule)
+			return nil
+		}
+		i, ok := c.StockRule(id)
+		if !ok {
+			return errNoRule
+		}
+		rule.ID = id
+		c.StockRules[i] = rule
+		return nil
+	})
+	if err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	s.App.Log("info", "web", "已保存补货规则："+rule.Name)
+	redirect(w, r, "/stock")
+}
+
+// defaultStockRuleName 用户没填名称时按所选内容起名，如“DMIT 整家”“DMIT 3 款”。
+func (s *Server) defaultStockRuleName(r config.StockRule) string {
+	switch {
+	case len(r.Merchants) == 1 && len(r.Products) == 0:
+		return s.App.MerchantName(r.Merchants[0]) + " 整家"
+	case len(r.Merchants) == 0 && len(r.Products) > 0:
+		m := config.ProductMerchant(r.Products[0])
+		same := !slices.ContainsFunc(r.Products, func(p string) bool { return config.ProductMerchant(p) != m })
+		if same {
+			return fmt.Sprintf("%s %d 款", s.App.MerchantName(m), len(r.Products))
+		}
+	}
+	return fmt.Sprintf("%d 家商家、%d 款套餐", len(r.Merchants), len(r.Products))
 }
 
 // stockRefresh 手动刷新目录（两次上游请求）。
@@ -359,94 +349,113 @@ func (s *Server) stockRefresh(w http.ResponseWriter, r *http.Request) {
 	s.flash(w, true, "已刷新")
 }
 
-// ---- 补货记录 ----
-
-// groupWindow：同一商家相邻事件间隔不超过该值时折叠为一组。
-const groupWindow = 10 * time.Minute
-
-// stockPageSize 按事件条数分页；一组恰好跨页时会拆成两段，影响很小。
-const stockPageSize = 150
-
-func stockData(events []*store.StockEvent, q store.StockQuery) map[string]any {
-	return map[string]any{"Groups": store.GroupStock(events, groupWindow), "Query": q, "Next": nextSeq(events, q.Limit)}
-}
+const stockPageSize = 50
 
 func parseStockQuery(r *http.Request) store.StockQuery {
 	q := r.URL.Query()
 	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
 	return store.StockQuery{
-		Merchant: q.Get("merchant"), Type: q.Get("type"), Matched: q.Get("matched") == "1",
+		View: q.Get("view"), Merchant: q.Get("merchant"), Type: q.Get("type"),
 		Q: strings.TrimSpace(q.Get("q")), Before: before, Limit: stockPageSize,
 	}
 }
 
-func nextSeq(events []*store.StockEvent, limit int) int64 {
-	if len(events) == limit {
-		return events[len(events)-1].Seq
-	}
-	return 0
-}
-
-// eventsPage 补货记录：订阅与关注范围内收到的全部事件。
-func (s *Server) eventsPage(w http.ResponseWriter, r *http.Request) {
+// stockHistory 补货历史：默认只看已推送的，可切换到命中规则的或收到的全部事件，按商家、类型、关键词筛选。
+func (s *Server) stockHistory(w http.ResponseWriter, r *http.Request) {
 	q := parseStockQuery(r)
 	events, err := s.App.Store.ListStockEvents(r.Context(), q)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	data := stockData(events, q)
-	data["Merchants"] = s.App.MerchantViews()
-	s.render(w, "events", page{Title: "补货记录", Active: "stock", Data: data})
-}
-
-func (s *Server) stockEvents(w http.ResponseWriter, r *http.Request) {
-	q := parseStockQuery(r)
-	events, err := s.App.Store.ListStockEvents(r.Context(), q)
-	if err != nil {
-		s.fail(w, err)
-		return
+	var next int64
+	if len(events) == q.Limit {
+		next = events[len(events)-1].Seq
 	}
-	data := stockData(events, q)
-	if q.Before > 0 {
-		s.render(w, "stock-rows", data)
-		return
-	}
-	// 筛选时同步地址栏（实时刷新请求带 refresh=1，不改地址）。
-	if r.URL.Query().Get("refresh") == "" {
+	data := map[string]any{"Events": events, "Next": next, "Query": q}
+	if r.Header.Get("HX-Request") == "true" {
+		if q.Before > 0 {
+			s.render(w, "stock-rows", data)
+			return
+		}
 		w.Header().Set("HX-Replace-Url", "/stock/history?"+r.URL.RawQuery)
+		s.render(w, "stock-list", data)
+		return
 	}
-	s.render(w, "stock-table", data)
-}
-
-// recentStock 为总览取最近命中的补货并折叠，最多 8 组。
-func (s *Server) recentStock(ctx context.Context) ([]*store.StockGroup, error) {
-	events, err := s.App.Store.ListStockEvents(ctx, store.StockQuery{Type: "restock", Matched: true, Limit: 200})
-	if err != nil {
-		return nil, err
-	}
-	groups := store.GroupStock(events, groupWindow)
-	return groups[:min(len(groups), 8)], nil
-}
-
-func (s *Server) stockRecent(w http.ResponseWriter, r *http.Request) {
-	groups, err := s.recentStock(r.Context())
+	merchants, err := s.App.Store.StockMerchants(r.Context())
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.render(w, "dash-stock", groups)
+	data["Merchants"] = merchants
+	s.renderPage(w, r, "stock-history", page{Title: "补货历史", Active: "stock", Tab: "history", Data: data})
 }
 
-// ---- 设置 ----
+// ---- 规则开关与删除（文章、补货共用） ----
 
-func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request) {
-	data := map[string]any{"Cfg": s.App.Config(), "Feeds": source.Feeds}
-	if cred, err := s.loadCredential(r.Context()); err == nil && cred != nil {
-		data["Username"] = cred.User
+var errNoRule = errors.New("规则不存在，可能已被删除")
+
+// ruleToggle 启用 / 停用一条规则，返回更新后的开关。
+func (s *Server) ruleToggle(w http.ResponseWriter, r *http.Request) {
+	kind, id := r.PathValue("kind"), r.PathValue("id")
+	var on bool
+	_, err := s.App.UpdateConfig(r.Context(), func(c *config.Config) error {
+		switch kind {
+		case "item":
+			i, ok := c.ItemRule(id)
+			if !ok {
+				return errNoRule
+			}
+			c.ItemRules[i].Enabled = !c.ItemRules[i].Enabled
+			on = c.ItemRules[i].Enabled
+		case "stock":
+			i, ok := c.StockRule(id)
+			if !ok {
+				return errNoRule
+			}
+			c.StockRules[i].Enabled = !c.StockRules[i].Enabled
+			on = c.StockRules[i].Enabled
+		default:
+			return errNoRule
+		}
+		return nil
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
 	}
-	s.render(w, "settings", page{Title: "设置", Active: "settings", Data: data})
+	s.render(w, "rule-toggle", map[string]any{"Kind": kind, "ID": id, "On": on})
 }
+
+func (s *Server) ruleDelete(w http.ResponseWriter, r *http.Request) {
+	kind, id := r.PathValue("kind"), r.PathValue("id")
+	_, err := s.App.UpdateConfig(r.Context(), func(c *config.Config) error {
+		switch kind {
+		case "item":
+			i, ok := c.ItemRule(id)
+			if !ok {
+				return errNoRule
+			}
+			c.ItemRules = slices.Delete(c.ItemRules, i, i+1)
+		case "stock":
+			i, ok := c.StockRule(id)
+			if !ok {
+				return errNoRule
+			}
+			c.StockRules = slices.Delete(c.StockRules, i, i+1)
+		default:
+			return errNoRule
+		}
+		return nil
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusOK) // htmx 用空响应替换掉该行
+}
+
+// ---- 表单工具 ----
 
 func splitLines(v string) []string {
 	var out []string
@@ -461,12 +470,29 @@ func splitLines(v string) []string {
 	return out
 }
 
-// splitRawLines 每行一个条目，不按逗号拆分（用于正则、产品 ID）。
+// splitRawLines 每行一个条目，不按逗号拆分（用于正则）。
 func splitRawLines(v string) []string {
 	var out []string
 	for _, line := range strings.FieldsFunc(v, func(r rune) bool { return r == '\n' || r == '\r' }) {
 		if p := strings.TrimSpace(line); p != "" {
 			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// parseGroups 解析组合词：每行一组，组内用 + 连接。
+func parseGroups(v string) [][]string {
+	var out [][]string
+	for _, line := range splitRawLines(v) {
+		var g []string
+		for _, p := range strings.Split(line, "+") {
+			if p = strings.TrimSpace(p); p != "" {
+				g = append(g, p)
+			}
+		}
+		if len(g) > 0 {
+			out = append(out, g)
 		}
 	}
 	return out
@@ -484,30 +510,50 @@ func parseFloat(r *http.Request, name string) (float64, error) {
 	return f, nil
 }
 
-func parseInt(r *http.Request, name string) (int, error) {
-	f, err := parseFloat(r, name)
-	return int(f), err
-}
-
 func checked(r *http.Request, name string) bool { return r.FormValue(name) == "on" }
+
+// ---- 设置分区（简报设置页、推送设置弹框、来源设置、补货设置） ----
+
+// errUnknownSection 表示设置分区不存在，返回 404。
+var errUnknownSection = errors.New("未知的设置分区")
 
 func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.flash(w, false, err.Error())
 		return
 	}
-	cfg := s.App.Config().Clone()
+	section := r.PathValue("section")
+	// 在锁内基于最新配置应用表单，避免与规则开关等并发修改互相覆盖。
+	_, err := s.App.UpdateConfig(r.Context(), func(cfg *config.Config) error { return applySettings(cfg, section, r) })
+	if errors.Is(err, errUnknownSection) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	s.App.Log("info", "web", "已保存设置："+section)
+	if section == "digest" {
+		if next := s.App.NextDigest(); !next.IsZero() {
+			s.flash(w, true, "已保存，下次生成 "+next.In(app.CST).Format("01-02 15:04"))
+			return
+		}
+	}
+	s.flash(w, true, "已保存")
+}
+
+// applySettings 把某个设置分区的表单写入 cfg，返回第一个表单错误。
+func applySettings(cfg *config.Config, section string, r *http.Request) error {
 	var errs []error
-	pf := func(name string) float64 {
+	pi := func(name string) int {
 		v, err := parseFloat(r, name)
 		if err != nil {
 			errs = append(errs, err)
 		}
-		return v
+		return int(v)
 	}
-	pi := func(name string) int { return int(pf(name)) }
 
-	section := r.PathValue("section")
 	switch section {
 	case "general":
 		cfg.Meow.Nickname = strings.TrimSpace(r.FormValue("nickname"))
@@ -517,8 +563,15 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		cfg.Meow.HealthHours = pi("health_hours")
 	case "ai":
 		cfg.AI.Enabled = checked(r, "enabled")
-		cfg.AI.BaseURL = strings.TrimSpace(r.FormValue("base_url"))
-		if key := strings.TrimSpace(r.FormValue("api_key")); key != "" {
+		baseURL := strings.TrimRight(strings.TrimSpace(r.FormValue("base_url")), "/")
+		key := strings.TrimSpace(r.FormValue("api_key"))
+		// 已保存的 Key 只发往保存时的接口地址：改地址必须重新填写 Key，
+		// 防止把地址改成他人服务器后点“测试连接”把旧 Key 发过去。
+		if key == "" && cfg.AI.APIKey != "" && baseURL != strings.TrimRight(cfg.AI.BaseURL, "/") {
+			errs = append(errs, fmt.Errorf("修改接口地址后需要重新填写 API Key"))
+		}
+		cfg.AI.BaseURL = baseURL
+		if key != "" {
 			cfg.AI.APIKey = key // 留空表示不修改
 		}
 		cfg.AI.Model = strings.TrimSpace(r.FormValue("model"))
@@ -545,66 +598,24 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 			cfg.Digest.Prompt = config.DefaultDigestPrompt // 清空即恢复默认
 		}
 	case "stock":
-		// 订阅与关注在补货页操作，这里只保存开关和时效参数。
-		st := &cfg.Stock
-		st.Enabled = checked(r, "enabled")
-		st.PushSoldout = checked(r, "push_soldout")
-		st.CooldownMin = pi("cooldown_min")
-		st.StaleMin = pi("stale_min")
+		cfg.Stock.Enabled = checked(r, "enabled")
+		cfg.Stock.CooldownMin = pi("cooldown_min")
+		cfg.Stock.StaleMin = pi("stale_min")
+	case "feeds":
+		// 三个来源的开关与轮询间隔放在同一张表单里。
+		for _, id := range config.FeedIDs {
+			f := cfg.Feeds[id]
+			f.Enabled = checked(r, id+"_enabled")
+			f.IntervalSec = pi(id + "_interval")
+			cfg.Feeds[id] = f
+		}
 	default:
-		if !slices.Contains(config.FeedIDs, section) {
-			http.NotFound(w, r)
-			return
-		}
-		f := cfg.Feeds[section]
-		f.Enabled = checked(r, "enabled")
-		f.IntervalSec = pi("interval_sec")
-		f.Push = checked(r, "push")
-		f.PassAll = checked(r, "pass_all")
-		f.Rules = config.Rules{
-			Scope:          r.FormValue("scope"),
-			Keywords:       splitLines(r.FormValue("keywords")),
-			Regex:          splitRawLines(r.FormValue("regex")),
-			Authors:        splitLines(r.FormValue("authors")),
-			PushCategories: r.Form["push_categories"],
-			Categories:     r.Form["categories"],
-			Blocked:        splitLines(r.FormValue("blocked")),
-		}
-		for _, line := range splitRawLines(r.FormValue("groups")) {
-			var g []string
-			for _, p := range strings.Split(line, "+") {
-				if p = strings.TrimSpace(p); p != "" {
-					g = append(g, p)
-				}
-			}
-			if len(g) > 0 {
-				f.Rules.Groups = append(f.Rules.Groups, g)
-			}
-		}
-		if f.Rules.Scope == "" {
-			f.Rules.Scope = "all"
-		}
-		if !f.PassAll && !f.Rules.HasPositive() {
-			errs = append(errs, fmt.Errorf("未勾选“全部接收”时至少需要一条正向规则"))
-		}
-		cfg.Feeds[section] = f
+		return errUnknownSection
 	}
 	if len(errs) > 0 {
-		s.flash(w, false, errs[0].Error())
-		return
+		return errs[0]
 	}
-	if err := s.App.SaveConfig(r.Context(), cfg); err != nil {
-		s.flash(w, false, err.Error())
-		return
-	}
-	s.App.Log("info", "web", "已保存设置："+section)
-	if section == "digest" {
-		if next := s.App.NextDigest(); !next.IsZero() {
-			s.flash(w, true, "已保存，下次生成 "+next.In(app.CST).Format("01-02 15:04"))
-			return
-		}
-	}
-	s.flash(w, true, "已保存")
+	return nil
 }
 
 func (s *Server) testPush(w http.ResponseWriter, r *http.Request) {
@@ -634,19 +645,6 @@ func (s *Server) runNow(w http.ResponseWriter, r *http.Request) {
 	s.flash(w, true, "已触发")
 }
 
-// ---- 状态 ----
-
-func (s *Server) statusPage(w http.ResponseWriter, r *http.Request) {
-	logs, err := s.App.Store.RecentLogs(r.Context(), 200)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	s.render(w, "status", page{Title: "运行状态", Active: "status", Data: map[string]any{
-		"Statuses": s.App.Statuses(), "Logs": logs, "Cfg": s.App.Config(),
-	}})
-}
-
 // ---- SSE ----
 
 func (s *Server) sse(w http.ResponseWriter, r *http.Request) {
@@ -671,7 +669,7 @@ func (s *Server) sse(w http.ResponseWriter, r *http.Request) {
 		case <-ping.C:
 			fmt.Fprint(w, ": ping\n\n")
 		case e := <-ch:
-			// data 为纯 ID，前端用 hx-get 拉取片段；htmx SSE 扩展按事件名分发。
+			// data 为纯 ID，前端按 ID 拉取片段。
 			fmt.Fprintf(w, "event: %s\ndata: %d\n\n", e.Kind, e.ID)
 		}
 		flusher.Flush()

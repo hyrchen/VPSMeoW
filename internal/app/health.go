@@ -54,7 +54,7 @@ func (a *App) allSourcesRan() bool {
 	for _, s := range a.Statuses() {
 		enabled := false
 		if s.ID == "stock" {
-			enabled = cfg.Stock.Enabled && len(cfg.Stock.EventMerchants()) > 0
+			enabled = len(cfg.EventMerchants()) > 0
 		} else {
 			enabled = cfg.Feeds[s.ID].Enabled
 		}
@@ -105,7 +105,13 @@ func (a *App) healthSummary() string {
 	lines := []string{strings.Join(parts, " · ")}
 	lines = append(lines, errs...)
 	if cfg.Stock.Enabled {
-		lines = append(lines, fmt.Sprintf("补货：订阅 %d 家商家，关注 %d 个套餐", len(cfg.Stock.Subscribed), len(cfg.Stock.Watch)))
+		on := 0
+		for _, r := range cfg.StockRules {
+			if r.Enabled {
+				on++
+			}
+		}
+		lines = append(lines, fmt.Sprintf("补货：%d 条规则启用，监听 %d 家商家", on, len(cfg.EventMerchants())))
 	} else {
 		lines = append(lines, "补货：未开启")
 	}
