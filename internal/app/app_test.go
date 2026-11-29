@@ -180,13 +180,15 @@ func TestPollFeedWithAI(t *testing.T) {
 	}
 }
 
-// stockStub 模拟 StockPing /v1/events。
-func stockStub(t *testing.T, handler func(since string) source.EventsResp) *httptest.Server {
+// stockStub 模拟 StockPing /v1/events，记录每次请求的 merchant 参数。
+func stockStub(t *testing.T, merchants *[]string, handler func(since string) source.EventsResp) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		since := q.Get("since")
 		if q.Get("limit") == "1" && since == "" {
 			since = "latest"
+		} else if merchants != nil {
+			*merchants = append(*merchants, q.Get("merchant"))
 		}
 		json.NewEncoder(w).Encode(handler(since))
 	}))
@@ -203,12 +205,15 @@ func TestPollStock(t *testing.T) {
 	a, m := newTestApp(t)
 	ctx := context.Background()
 	cfg := a.Config().Clone()
-	cfg.Stock.Push = true
+	cfg.Stock.Subscribed = []string{"dmit"}
+	cfg.Stock.Watch = []string{"vmiss:7"}
 	a.SaveConfig(ctx, cfg)
+	a.catalog.set(&Catalog{Products: []source.Product{{ID: "dmit:3", Merchant: "dmit", Status: "sold_out"}}})
 
 	now := time.Now()
 	var resp source.EventsResp
-	srv := stockStub(t, func(since string) source.EventsResp {
+	var requested []string
+	srv := stockStub(t, &requested, func(since string) source.EventsResp {
 		if since == "latest" {
 			return source.EventsResp{Next: 100}
 		}
@@ -234,6 +239,9 @@ func TestPollStock(t *testing.T) {
 	if err := a.PollStock(ctx, 0); err != nil {
 		t.Fatal(err)
 	}
+	if len(requested) != 1 || requested[0] != "dmit,vmiss" {
+		t.Fatalf("应只请求订阅与关注涉及的商家，得到 %v", requested)
+	}
 	got := m.sent()
 	if len(got) != 2 || !strings.Contains(got[0], "补货") || !strings.Contains(got[0], "dmit:1") || !strings.Contains(got[1], "dmit:3") {
 		t.Fatalf("推送 = %v", got)
@@ -241,12 +249,26 @@ func TestPollStock(t *testing.T) {
 	if c, _, _ := a.Store.Get(ctx, stockCursorKey); c != "105" {
 		t.Fatalf("游标 = %s", c)
 	}
-	evs, _ := a.Store.ListStockEvents(ctx, store.StockQuery{Limit: 10})
-	if len(evs) != 5 {
-		t.Fatalf("应记录全部事件，得到 %d", len(evs))
+	if p, _ := a.Product("dmit:3"); !p.InStock {
+		t.Error("事件应修正目录中的库存状态")
+	}
+
+	// 订阅范围变化：重建基线，不回放旧事件。
+	cfg = a.Config().Clone()
+	cfg.Stock.Subscribed = []string{"bwh"}
+	a.SaveConfig(ctx, cfg)
+	if err := a.PollStock(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := a.Store.Get(ctx, stockScopeKey); c != "bwh,vmiss" {
+		t.Fatalf("监听范围 = %s", c)
+	}
+	if c, _, _ := a.Store.Get(ctx, stockCursorKey); c != "100" {
+		t.Fatalf("范围变化后应重建基线，游标 = %s", c)
 	}
 
 	// seq 回退：重新建立基线。
+	a.Store.Set(ctx, stockCursorKey, "105")
 	resp = source.EventsResp{Next: 3}
 	if err := a.PollStock(ctx, 0); err != nil {
 		t.Fatal(err)

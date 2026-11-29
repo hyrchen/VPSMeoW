@@ -125,25 +125,202 @@ func (s *Server) itemRow(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "item-card", it)
 }
 
-// ---- 库存 ----
+// ---- 库存（补货监控） ----
+//
+// 页面数据全部来自本地目录（低频刷新）和本地事件库，打开页面不会请求 StockPing。
 
+// stockPage 商家卡片墙。
 func (s *Server) stockPage(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	q := parseStockQuery(r)
-	events, err := s.App.Store.ListStockEvents(ctx, q)
+	cat := s.App.CatalogSnapshot()
+	views := s.App.MerchantViews()
+	cfg := s.App.Config()
+	var subscribed, others []app.MerchantView
+	for _, v := range views {
+		if v.Subscribed {
+			subscribed = append(subscribed, v)
+		} else {
+			others = append(others, v)
+		}
+	}
+	data := map[string]any{
+		"Subscribed": subscribed, "Others": others, "Cfg": cfg,
+		"WatchCount": len(cfg.Stock.Watch), "Listening": cfg.Stock.EventMerchants(),
+	}
+	if cat != nil {
+		data["FetchedAt"] = cat.FetchedAt
+	}
+	s.render(w, "stock", page{Title: "补货", Active: "stock", Data: data})
+}
+
+// stockSubscribe 订阅 / 取消订阅商家全店，返回更新后的卡片。
+func (s *Server) stockSubscribe(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.FormValue("id"))
+	if id == "" {
+		http.Error(w, "缺少商家 ID", http.StatusBadRequest)
+		return
+	}
+	cfg := s.App.Config().Clone()
+	on := !slices.Contains(cfg.Stock.Subscribed, id)
+	if on {
+		cfg.Stock.Subscribed = append(cfg.Stock.Subscribed, id)
+	} else {
+		cfg.Stock.Subscribed = slices.DeleteFunc(cfg.Stock.Subscribed, func(x string) bool { return x == id })
+	}
+	if err := s.App.SaveConfig(r.Context(), cfg); err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.App.Log("info", "stock", fmt.Sprintf("%s订阅 %s", map[bool]string{true: "", false: "取消"}[on], s.App.MerchantName(id)))
+	if r.FormValue("view") == "button" {
+		s.render(w, "subscribe-btn", map[string]any{"ID": id, "On": on, "Large": true})
+		return
+	}
+	for _, v := range s.App.MerchantViews() {
+		if v.ID == id {
+			s.render(w, "merchant-card", v)
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+// productFilter 按状态与关键词筛选产品。
+func productFilter(products []source.Product, status, q string, watched map[string]bool) []source.Product {
+	q = strings.ToLower(strings.TrimSpace(q))
+	var out []source.Product
+	for _, p := range products {
+		switch status {
+		case "in_stock":
+			if !p.InStock {
+				continue
+			}
+		case "sold_out":
+			if p.InStock {
+				continue
+			}
+		case "watched":
+			if !watched[p.ID] {
+				continue
+			}
+		}
+		if q != "" && !strings.Contains(strings.ToLower(p.MerchantName+" "+p.Line+" "+p.Name+" "+p.SpecText+" "+p.ID), q) {
+			continue
+		}
+		out = append(out, p)
+	}
+	// 已关注优先，其次有货，最后售罄；同级按名称。
+	rank := func(p source.Product) int {
+		switch {
+		case watched[p.ID]:
+			return 0
+		case p.InStock:
+			return 1
+		default:
+			return 2
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if ri, rj := rank(out[i]), rank(out[j]); ri != rj {
+			return ri < rj
+		}
+		if out[i].MerchantName != out[j].MerchantName {
+			return out[i].MerchantName < out[j].MerchantName
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+func (s *Server) watchedSet() map[string]bool {
+	m := map[string]bool{}
+	for _, id := range s.App.Config().Stock.Watch {
+		m[id] = true
+	}
+	return m
+}
+
+// merchantPage 商家详情：全部产品，可逐个关注。
+func (s *Server) merchantPage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var view *app.MerchantView
+	for _, v := range s.App.MerchantViews() {
+		if v.ID == id {
+			view = &v
+			break
+		}
+	}
+	if view == nil {
+		http.NotFound(w, r)
+		return
+	}
+	q := r.URL.Query()
+	products := productFilter(s.App.Products(id), q.Get("status"), q.Get("q"), s.watchedSet())
+	events, err := s.App.Store.ListStockEvents(r.Context(), store.StockQuery{Merchant: id, Limit: 30})
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	merchants, merr := s.App.StockPing.Merchants(ctx)
-	sort.Slice(merchants, func(i, j int) bool { return merchants[i].Name < merchants[j].Name })
-	data := stockData(events, q)
-	data["Merchants"] = merchants
-	if merr != nil {
-		data["MerchantErr"] = merr.Error()
+	data := map[string]any{
+		"M": view, "Products": products, "Status": q.Get("status"), "Q": q.Get("q"),
+		"Groups": store.GroupStock(events, groupWindow), "Watch": s.App.Config().Stock.Watch,
 	}
-	s.render(w, "stock", page{Title: "库存", Active: "stock", Data: data})
+	if r.Header.Get("HX-Request") == "true" && r.URL.Query().Has("status") {
+		s.render(w, "product-table", data)
+		return
+	}
+	s.render(w, "merchant", page{Title: view.Name, Active: "stock", Data: data})
 }
+
+// watchPage 我的关注：所有单独关注的产品与当前状态。
+func (s *Server) watchPage(w http.ResponseWriter, r *http.Request) {
+	cfg := s.App.Config()
+	var products []source.Product
+	var missing []string
+	for _, id := range cfg.Stock.Watch {
+		if p, ok := s.App.Product(id); ok {
+			products = append(products, p)
+		} else {
+			missing = append(missing, id)
+		}
+	}
+	products = productFilter(products, "", "", s.watchedSet())
+	s.render(w, "watch", page{Title: "我的关注", Active: "stock", Data: map[string]any{
+		"Products": products, "Missing": missing, "HasCatalog": s.App.CatalogSnapshot() != nil,
+	}})
+}
+
+// stockWatch 关注 / 取消关注单个产品。
+func (s *Server) stockWatch(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.FormValue("id"))
+	if id == "" {
+		http.Error(w, "缺少产品 ID", http.StatusBadRequest)
+		return
+	}
+	cfg := s.App.Config().Clone()
+	watching := slices.Contains(cfg.Stock.Watch, id)
+	if watching {
+		cfg.Stock.Watch = slices.DeleteFunc(cfg.Stock.Watch, func(x string) bool { return x == id })
+	} else {
+		cfg.Stock.Watch = append(cfg.Stock.Watch, id)
+	}
+	if err := s.App.SaveConfig(r.Context(), cfg); err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.render(w, "watch-btn", map[string]any{"ID": id, "Watching": !watching})
+}
+
+// stockRefresh 手动刷新目录（两次上游请求）。
+func (s *Server) stockRefresh(w http.ResponseWriter, r *http.Request) {
+	if err := s.App.RefreshCatalog(r.Context()); err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	w.Header().Set("HX-Refresh", "true")
+	s.flash(w, true, "已刷新")
+}
+
+// ---- 补货记录 ----
 
 // groupWindow：同一商家相邻事件间隔不超过该值时折叠为一组。
 const groupWindow = 10 * time.Minute
@@ -171,6 +348,19 @@ func nextSeq(events []*store.StockEvent, limit int) int64 {
 	return 0
 }
 
+// eventsPage 补货记录：订阅与关注范围内收到的全部事件。
+func (s *Server) eventsPage(w http.ResponseWriter, r *http.Request) {
+	q := parseStockQuery(r)
+	events, err := s.App.Store.ListStockEvents(r.Context(), q)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	data := stockData(events, q)
+	data["Merchants"] = s.App.MerchantViews()
+	s.render(w, "events", page{Title: "补货记录", Active: "stock", Data: data})
+}
+
 func (s *Server) stockEvents(w http.ResponseWriter, r *http.Request) {
 	q := parseStockQuery(r)
 	events, err := s.App.Store.ListStockEvents(r.Context(), q)
@@ -185,7 +375,7 @@ func (s *Server) stockEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	// 筛选时同步地址栏（实时刷新请求带 refresh=1，不改地址）。
 	if r.URL.Query().Get("refresh") == "" {
-		w.Header().Set("HX-Replace-Url", "/stock?"+r.URL.RawQuery)
+		w.Header().Set("HX-Replace-Url", "/stock/history?"+r.URL.RawQuery)
 	}
 	s.render(w, "stock-table", data)
 }
@@ -209,120 +399,10 @@ func (s *Server) stockRecent(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "dash-stock", groups)
 }
 
-// productLimit 限制单次渲染行数，全量 2000+ 行时页面会明显变慢。
-const productLimit = 300
-
-// stockProducts 浏览 StockPing 全部产品（含售罄），用于查看库存与关注。
-// 排序：已关注优先，其次有货 / 预订，再按商家与名称。
-func (s *Server) stockProducts(w http.ResponseWriter, r *http.Request) {
-	products, err := s.App.StockPing.AllProducts(r.Context())
-	if err != nil {
-		s.render(w, "flash", map[string]any{"OK": false, "Msg": err.Error()})
-		return
-	}
-	merchant := r.URL.Query().Get("merchant")
-	status := r.URL.Query().Get("status") // "" | in_stock | sold_out | watched
-	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	cfg := s.App.Config()
-	watched := map[string]bool{}
-	for _, id := range cfg.Stock.Watch {
-		watched[id] = true
-	}
-
-	found := map[string]bool{}
-	var out []source.Product
-	for _, p := range products {
-		found[p.ID] = true
-		if merchant != "" && p.Merchant != merchant {
-			continue
-		}
-		switch status {
-		case "in_stock":
-			if !p.InStock {
-				continue
-			}
-		case "sold_out":
-			if p.InStock {
-				continue
-			}
-		case "watched":
-			if !watched[p.ID] {
-				continue
-			}
-		}
-		if q != "" && !strings.Contains(strings.ToLower(p.MerchantName+" "+p.Line+" "+p.Name+" "+p.SpecText+" "+p.ID), q) {
-			continue
-		}
-		out = append(out, p)
-	}
-	rank := func(p source.Product) int {
-		switch {
-		case watched[p.ID]:
-			return 0
-		case p.InStock:
-			return 1
-		default:
-			return 2
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if ri, rj := rank(out[i]), rank(out[j]); ri != rj {
-			return ri < rj
-		}
-		if out[i].MerchantName != out[j].MerchantName {
-			return out[i].MerchantName < out[j].MerchantName
-		}
-		return out[i].Name < out[j].Name
-	})
-
-	// 关注了但上游已不存在的产品（下架或 ID 变更），单独列出以便取消关注。
-	var missing []string
-	if status == "" || status == "watched" {
-		for _, id := range cfg.Stock.Watch {
-			if !found[id] {
-				missing = append(missing, id)
-			}
-		}
-	}
-	matched := len(out)
-	if len(out) > productLimit {
-		out = out[:productLimit]
-	}
-	s.render(w, "stock-products", map[string]any{
-		"Products": out, "Matched": matched, "Total": len(products), "Limit": productLimit,
-		"Watch": cfg.Stock.Watch, "Missing": missing,
-	})
-}
-
-func (s *Server) stockWatch(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.FormValue("id"))
-	if id == "" {
-		http.Error(w, "缺少产品 ID", http.StatusBadRequest)
-		return
-	}
-	cfg := s.App.Config().Clone()
-	watching := slices.Contains(cfg.Stock.Watch, id)
-	if watching {
-		cfg.Stock.Watch = slices.DeleteFunc(cfg.Stock.Watch, func(x string) bool { return x == id })
-	} else {
-		cfg.Stock.Watch = append(cfg.Stock.Watch, id)
-	}
-	if err := s.App.SaveConfig(r.Context(), cfg); err != nil {
-		s.fail(w, err)
-		return
-	}
-	s.render(w, "watch-btn", map[string]any{"ID": id, "Watching": !watching})
-}
-
 // ---- 设置 ----
 
 func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request) {
-	merchants, err := s.App.StockPing.Merchants(r.Context())
-	sort.Slice(merchants, func(i, j int) bool { return merchants[i].Name < merchants[j].Name })
-	data := map[string]any{"Cfg": s.App.Config(), "Feeds": source.Feeds, "Merchants": merchants}
-	if err != nil {
-		data["MerchantErr"] = err.Error()
-	}
+	data := map[string]any{"Cfg": s.App.Config(), "Feeds": source.Feeds}
 	if cred, err := s.loadCredential(r.Context()); err == nil && cred != nil {
 		data["Username"] = cred.User
 	}
@@ -406,19 +486,10 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		cfg.AI.TimeoutSec = pi("timeout_sec")
 		cfg.AI.Focus = strings.TrimSpace(r.FormValue("focus"))
 	case "stock":
+		// 订阅与关注在补货页操作，这里只保存开关和时效参数。
 		st := &cfg.Stock
 		st.Enabled = checked(r, "enabled")
-		st.Push = checked(r, "push")
 		st.PushSoldout = checked(r, "push_soldout")
-		st.Merchants = r.Form["merchants"]
-		st.Keywords = splitLines(r.FormValue("keywords"))
-		st.Blocked = splitLines(r.FormValue("blocked"))
-		st.MinCPU = pf("min_cpu")
-		st.MinRAMMB = pf("min_ram_gb") * 1024
-		st.MinDiskGB = pf("min_disk_gb")
-		st.MinPortMbps = pf("min_port_mbps")
-		st.MinTrafficGB = pf("min_traffic_gb")
-		st.Watch = splitRawLines(r.FormValue("watch"))
 		st.CooldownMin = pi("cooldown_min")
 		st.StaleMin = pi("stale_min")
 	default:

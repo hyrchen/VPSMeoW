@@ -2,7 +2,6 @@
 package filter
 
 import (
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -82,54 +81,20 @@ func MatchItem(it source.Item, r config.Rules, passAll bool) Result {
 	return Result{Matched: true, Reason: strings.Join(reasons, " | ")}
 }
 
-// MatchStock 判断补货/售罄事件是否需要推送。关注列表优先于其他条件。
+// MatchStock 判断补货/售罄事件是否推送：关注的产品与订阅商家的产品推送，
+// 售罄事件只在开启“售罄也推送”时推送。
 func MatchStock(e source.StockEvent, s config.Stock) Result {
-	p := e.Product
-	if slices.Contains(s.Watch, p.ID) {
-		return Result{Matched: true, Reason: "关注产品"}
+	var reason string
+	switch {
+	case slices.Contains(s.Watch, e.ID):
+		reason = "关注产品"
+	case slices.Contains(s.Subscribed, e.Merchant):
+		reason = "订阅商家"
+	default:
+		return Result{Reason: "未订阅"}
 	}
 	if e.Type == "soldout" && !s.PushSoldout {
-		return Result{Reason: "售罄不推送"}
+		return Result{Reason: reason + "（售罄不推送）"}
 	}
-	if len(s.Merchants) > 0 && !slices.Contains(s.Merchants, p.Merchant) {
-		return Result{Reason: "商家未选择"}
-	}
-	text := strings.ToLower(strings.Join([]string{p.MerchantName, p.Line, p.Name, p.SpecText}, "\n"))
-	for _, b := range s.Blocked {
-		if strings.TrimSpace(b) != "" && lowerContains(text, b) {
-			return Result{Reason: "屏蔽词:" + b}
-		}
-	}
-	if len(s.Keywords) > 0 {
-		hit := ""
-		for _, k := range s.Keywords {
-			if strings.TrimSpace(k) != "" && lowerContains(text, k) {
-				hit = k
-				break
-			}
-		}
-		if hit == "" {
-			return Result{Reason: "关键词未命中"}
-		}
-	}
-	// 规格字段为 null（商家未公开）时不按该项过滤，避免误杀。
-	checks := []struct {
-		name string
-		v    *float64
-		min  float64
-	}{
-		{"CPU", p.Spec.CPU, s.MinCPU},
-		{"内存", p.Spec.RAMMB, s.MinRAMMB},
-		{"硬盘", p.Spec.DiskGB, s.MinDiskGB},
-		{"带宽", p.Spec.PortMbps, s.MinPortMbps},
-	}
-	for _, c := range checks {
-		if c.min > 0 && c.v != nil && *c.v < c.min {
-			return Result{Reason: fmt.Sprintf("%s 低于下限", c.name)}
-		}
-	}
-	if s.MinTrafficGB > 0 && !p.Spec.TrafficUnlimited && p.Spec.TrafficGB != nil && *p.Spec.TrafficGB < s.MinTrafficGB {
-		return Result{Reason: "流量低于下限"}
-	}
-	return Result{Matched: true, Reason: "条件匹配"}
+	return Result{Matched: true, Reason: reason}
 }

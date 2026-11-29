@@ -39,41 +39,27 @@ func TestMatchItem(t *testing.T) {
 	}
 }
 
-func f(v float64) *float64 { return &v }
-
 func TestMatchStock(t *testing.T) {
-	ev := source.StockEvent{Type: "restock", ID: "dmit:1", Product: source.Product{
-		ID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Line: "HKG.Pro", Name: "HKG.AS3.Pro.TINY", SpecText: "1C1G",
-		Spec: source.Spec{CPU: f(1), RAMMB: f(1024), DiskGB: nil, PortMbps: f(1000), TrafficGB: f(500)},
-	}}
+	ev := source.StockEvent{Type: "restock", ID: "dmit:1", Merchant: "dmit", Product: source.Product{ID: "dmit:1", Merchant: "dmit"}}
+	soldout := ev
+	soldout.Type = "soldout"
 	cases := []struct {
 		name    string
 		cfg     config.Stock
-		ev      func(e source.StockEvent) source.StockEvent
+		ev      source.StockEvent
 		matched bool
 	}{
-		{"默认全部", config.Stock{}, nil, true},
-		{"商家不在列表", config.Stock{Merchants: []string{"vmiss"}}, nil, false},
-		{"关键词命中产品线", config.Stock{Keywords: []string{"hkg"}}, nil, true},
-		{"关键词未命中", config.Stock{Keywords: []string{"LAX"}}, nil, false},
-		{"屏蔽词", config.Stock{Blocked: []string{"tiny"}}, nil, false},
-		{"内存不足", config.Stock{MinRAMMB: 2048}, nil, false},
-		{"硬盘字段缺失不过滤", config.Stock{MinDiskGB: 100}, nil, true},
-		{"流量不足", config.Stock{MinTrafficGB: 1000}, nil, false},
-		{"不限流量不受流量下限影响", config.Stock{MinTrafficGB: 1000}, func(e source.StockEvent) source.StockEvent {
-			e.Product.Spec.TrafficUnlimited = true
-			return e
-		}, true},
-		{"售罄默认不推", config.Stock{}, func(e source.StockEvent) source.StockEvent { e.Type = "soldout"; return e }, false},
-		{"关注优先于其他条件", config.Stock{Merchants: []string{"vmiss"}, Watch: []string{"dmit:1"}}, nil, true},
+		{"未订阅不推送", config.Stock{}, ev, false},
+		{"订阅商家", config.Stock{Subscribed: []string{"dmit"}}, ev, true},
+		{"订阅其他商家", config.Stock{Subscribed: []string{"vmiss"}}, ev, false},
+		{"关注产品", config.Stock{Watch: []string{"dmit:1"}}, ev, true},
+		{"关注同商家其他产品", config.Stock{Watch: []string{"dmit:2"}}, ev, false},
+		{"售罄默认不推", config.Stock{Watch: []string{"dmit:1"}}, soldout, false},
+		{"售罄开启后推送", config.Stock{Watch: []string{"dmit:1"}, PushSoldout: true}, soldout, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			e := ev
-			if c.ev != nil {
-				e = c.ev(e)
-			}
-			if r := MatchStock(e, c.cfg); r.Matched != c.matched {
+			if r := MatchStock(c.ev, c.cfg); r.Matched != c.matched {
 				t.Errorf("得到 %+v，期望 matched=%v", r, c.matched)
 			}
 		})

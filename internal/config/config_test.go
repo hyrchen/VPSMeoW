@@ -46,6 +46,27 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestMigrateStock(t *testing.T) {
+	c, err := Parse([]byte(`{"stock":{"enabled":true,"push":true,"merchants":["dmit","bwh"],"watch":["vmiss:1"]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Stock.Subscribed) != 2 || c.Stock.Subscribed[0] != "dmit" {
+		t.Errorf("旧版开启推送的商家应迁移为订阅: %v", c.Stock.Subscribed)
+	}
+	if got := c.Stock.EventMerchants(); len(got) != 3 || got[2] != "vmiss" {
+		t.Errorf("监听商家 = %v", got)
+	}
+	c, _ = Parse([]byte(`{"stock":{"push":false,"merchants":["dmit"]}}`))
+	if len(c.Stock.Subscribed) != 0 {
+		t.Errorf("旧版未开启推送时不应订阅: %v", c.Stock.Subscribed)
+	}
+	c, _ = Parse([]byte(`{"stock":{"push":true,"merchants":["dmit"],"subscribed":[]}}`))
+	if len(c.Stock.Subscribed) != 0 {
+		t.Errorf("已有新字段时不应再迁移")
+	}
+}
+
 func TestClone(t *testing.T) {
 	c := Defaults()
 	d := c.Clone()

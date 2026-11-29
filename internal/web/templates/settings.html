@@ -44,31 +44,10 @@
 
 <section id="stock" class="card">
   <h2>补货监控 <small class="muted">StockPing</small></h2>
-  <p class="muted small">补货事件不经过 AI，按下面的条件直接判断。配置字段缺失（商家未公开）时不按该项过滤。</p>
+  <p class="muted small">在<a href="/stock">补货</a>页订阅商家或关注单个产品后才会推送；两者都为空时不请求事件接口。商家与产品目录每 30 分钟刷新一次。</p>
   <form hx-post="/settings/stock" hx-target="find .result">
-    <label class="inline"><input type="checkbox" role="switch" name="enabled" {{if .Cfg.Stock.Enabled}}checked{{end}}>监控库存事件</label>
-    <label class="inline"><input type="checkbox" role="switch" name="push" {{if .Cfg.Stock.Push}}checked{{end}}>推送命中的事件</label>
+    <label class="inline"><input type="checkbox" role="switch" name="enabled" {{if .Cfg.Stock.Enabled}}checked{{end}}>启用补货监控</label>
     <label class="inline"><input type="checkbox" role="switch" name="push_soldout" {{if .Cfg.Stock.PushSoldout}}checked{{end}}>售罄也推送</label>
-    <fieldset>
-      <legend>商家 <small class="muted">不选为全部</small></legend>
-      {{if .MerchantErr}}<p class="flash err">商家列表获取失败：{{.MerchantErr}}</p>{{end}}
-      <div class="chips">
-        {{range .Merchants}}<label><input type="checkbox" name="merchants" value="{{.ID}}" {{if contains $.Data.Cfg.Stock.Merchants .ID}}checked{{end}}>{{.Name}}</label>{{end}}
-        {{range .Cfg.Stock.Merchants}}{{if not (merchantKnown $.Data.Merchants .)}}<label><input type="checkbox" name="merchants" value="{{.}}" checked>{{.}}</label>{{end}}{{end}}
-      </div>
-    </fieldset>
-    <div class="grid5">
-      <label>CPU ≥<input name="min_cpu" type="number" min="0" step="any" value="{{num .Cfg.Stock.MinCPU}}"></label>
-      <label>内存 GB ≥<input name="min_ram_gb" type="number" min="0" step="any" value="{{mbToGB .Cfg.Stock.MinRAMMB}}"></label>
-      <label>硬盘 GB ≥<input name="min_disk_gb" type="number" min="0" step="any" value="{{num .Cfg.Stock.MinDiskGB}}"></label>
-      <label>带宽 Mbps ≥<input name="min_port_mbps" type="number" min="0" step="any" value="{{num .Cfg.Stock.MinPortMbps}}"></label>
-      <label>月流量 GB ≥<input name="min_traffic_gb" type="number" min="0" step="any" value="{{num .Cfg.Stock.MinTrafficGB}}"></label>
-    </div>
-    <div class="grid2">
-      <label>关键词<textarea name="keywords" rows="3" placeholder="每行一个或逗号分隔，命中任一即可；例如 HKG、CN2、9929">{{lines .Cfg.Stock.Keywords}}</textarea><small>匹配商家、产品线、产品名和配置；留空不限。</small></label>
-      <label>屏蔽词<textarea name="blocked" rows="3" placeholder="命中任一即不推送">{{lines .Cfg.Stock.Blocked}}</textarea></label>
-    </div>
-    <label>关注的产品 ID<textarea name="watch" rows="2" placeholder="每行一个，如 dmit:253；也可在库存页点“关注”">{{lines .Cfg.Stock.Watch}}</textarea><small>关注产品补货时必定推送，不受以上条件和售罄开关限制。</small></label>
     <div class="grid2">
       <label>冷却（分钟）<input name="cooldown_min" type="number" min="0" value="{{.Cfg.Stock.CooldownMin}}"><small>同一产品推送补货后，这段时间内不再推送。</small></label>
       <label>时效（分钟）<input name="stale_min" type="number" min="1" value="{{.Cfg.Stock.StaleMin}}"><small>断线恢复后，超过时效的事件只记录不推送。</small></label>

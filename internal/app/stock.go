@@ -17,15 +17,20 @@ import (
 
 const (
 	stockCursorKey = "stock_cursor"
-	stockWaitSec   = 30
+	// stockScopeKey 保存游标对应的商家集合；集合变化时重建基线，新订阅的商家不回放历史。
+	stockScopeKey = "stock_scope"
+	stockWaitSec  = 30
 )
 
+// runStock 只为订阅商家和关注产品所属商家做长轮询；两者都为空时完全不请求事件接口。
 func (a *App) runStock(ctx context.Context) {
 	backoff := time.Second
 	for {
 		sc := a.Config().Stock
-		if !sc.Enabled {
-			if !a.sleep(ctx, "stock", time.Minute) {
+		if !sc.Enabled || len(sc.EventMerchants()) == 0 {
+			a.updateStatus("stock", func(s *SourceStatus) { s.LastError, s.Failures = "", 0 })
+			// 订阅或关注变化时 SaveConfig 会唤醒这里。
+			if !a.sleep(ctx, "stock", time.Hour) {
 				return
 			}
 			continue
@@ -47,28 +52,54 @@ func (a *App) runStock(ctx context.Context) {
 }
 
 // PollStock 执行一次（长）轮询。游标保存在 kv 中，重启后从断点续传。
+// 长轮询期间订阅发生变化时会被立即打断，用新的商家集合重新请求。
 func (a *App) PollStock(ctx context.Context, wait int) error {
 	a.retryPendingStock(ctx)
 
+	// 先清掉已有的唤醒信号：下面读到的就是最新配置，旧信号不应再打断本轮请求。
+	select {
+	case <-a.wake["stock"]:
+	default:
+	}
+	merchants := a.Config().Stock.EventMerchants()
+	scope := strings.Join(merchants, ",")
 	raw, ok, err := a.Store.Get(ctx, stockCursorKey)
 	if err != nil {
 		return err
 	}
+	savedScope, _, err := a.Store.Get(ctx, stockScopeKey)
+	if err != nil {
+		return err
+	}
 	cursor, _ := strconv.ParseInt(raw, 10, 64)
-	if !ok {
-		// 首次启动：只取最新 next 作为基线，不回放历史事件。
-		return a.resetStockBaseline(ctx, "首次启动建立基线")
+	if !ok || savedScope != scope {
+		reason := "首次启动建立基线"
+		if ok {
+			reason = "订阅范围变化，重新建立基线"
+		}
+		return a.resetStockBaseline(ctx, reason, scope)
 	}
 
 	pctx, cancel := context.WithTimeout(ctx, time.Duration(wait+20)*time.Second)
-	resp, err := a.StockPing.Events(pctx, cursor, wait)
-	cancel()
+	defer cancel()
+	go func() {
+		// 保存配置会向 wake 发信号：取消当前长轮询，让新订阅立即生效。
+		select {
+		case <-pctx.Done():
+		case <-a.wake["stock"]:
+			cancel()
+		}
+	}()
+	resp, err := a.StockPing.Events(pctx, cursor, wait, merchants)
 	if err != nil {
+		if pctx.Err() != nil && ctx.Err() == nil && !errors.Is(pctx.Err(), context.DeadlineExceeded) {
+			return nil // 被配置变化打断，不算失败
+		}
 		return err
 	}
 	// 测试版 API 可能重置 seq：next 回退时重新建立基线。
 	if resp.Next < cursor {
-		return a.resetStockBaseline(ctx, fmt.Sprintf("检测到事件序号回退（%d → %d），重新建立基线", cursor, resp.Next))
+		return a.resetStockBaseline(ctx, fmt.Sprintf("检测到事件序号回退（%d → %d），重新建立基线", cursor, resp.Next), scope)
 	}
 	cfg := a.Config()
 	for _, e := range resp.Events {
@@ -89,17 +120,20 @@ func (a *App) PollStock(ctx context.Context, wait int) error {
 	return nil
 }
 
-func (a *App) resetStockBaseline(ctx context.Context, reason string) error {
+func (a *App) resetStockBaseline(ctx context.Context, reason, scope string) error {
 	pctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
-	resp, err := a.StockPing.Events(pctx, -1, 0)
+	resp, err := a.StockPing.Events(pctx, -1, 0, nil)
 	if err != nil {
 		return err
 	}
 	if err := a.Store.Set(ctx, stockCursorKey, strconv.FormatInt(resp.Next, 10)); err != nil {
 		return err
 	}
-	a.Log("info", "stock", fmt.Sprintf("%s，游标 %d", reason, resp.Next))
+	if err := a.Store.Set(ctx, stockScopeKey, scope); err != nil {
+		return err
+	}
+	a.Log("info", "stock", fmt.Sprintf("%s，游标 %d，监听商家：%s", reason, resp.Next, scope))
 	return nil
 }
 
@@ -123,9 +157,10 @@ func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source
 	if rec.TS.IsZero() {
 		rec.TS = time.Now()
 	}
+	a.applyEventToCatalog(e)
 	m := filter.MatchStock(e, cfg.Stock)
 	rec.Matched, rec.MatchReason = m.Matched, m.Reason
-	push := m.Matched && cfg.Stock.Push && cfg.Meow.Nickname != ""
+	push := m.Matched && cfg.Meow.Nickname != ""
 	if push && time.Since(rec.TS) > time.Duration(cfg.Stock.StaleMin)*time.Minute {
 		// 断线续传时拿到的旧补货已无时效价值。
 		push, rec.MatchReason = false, m.Reason+"（已过期）"
@@ -210,7 +245,7 @@ func FormatStock(rec *store.StockEvent, showLink bool) notify.Message {
 	if rec.InStockSec != nil {
 		lines = append(lines, "⏱ 本次有货 "+humanDuration(time.Duration(*rec.InStockSec)*time.Second))
 	}
-	if rec.MatchReason != "" && rec.MatchReason != "条件匹配" {
+	if rec.MatchReason != "" && rec.MatchReason != "订阅商家" {
 		lines = append(lines, "🎯 "+rec.MatchReason)
 	}
 	lines = append(lines, "🕒 "+rec.TS.In(CST).Format("01-02 15:04:05"))

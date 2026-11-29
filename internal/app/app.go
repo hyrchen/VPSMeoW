@@ -3,9 +3,11 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,11 +47,12 @@ type App struct {
 	StockPing *source.StockPing
 	Hub       *Hub
 
-	mu     sync.RWMutex
-	cfg    *config.Config
-	status map[string]*SourceStatus
-	wake   map[string]chan struct{}
-	aiMu   sync.Mutex
+	mu      sync.RWMutex
+	cfg     *config.Config
+	status  map[string]*SourceStatus
+	wake    map[string]chan struct{}
+	aiMu    sync.Mutex
+	catalog catalogState
 }
 
 func New(ctx context.Context, st *store.Store) (*App, error) {
@@ -80,6 +83,8 @@ func New(ctx context.Context, st *store.Store) (*App, error) {
 	}
 	a.status["stock"] = &SourceStatus{ID: "stock", Name: "StockPing"}
 	a.wake["stock"] = make(chan struct{}, 1)
+	a.wake["catalog"] = make(chan struct{}, 1)
+	a.loadCatalog(ctx)
 	return a, nil
 }
 
@@ -90,7 +95,14 @@ func (a *App) Config() *config.Config {
 	return a.cfg
 }
 
-// SaveConfig 校验、持久化并热更新配置，随后唤醒所有采集任务。
+func sameJSON(x, y any) bool {
+	bx, _ := json.Marshal(x)
+	by, _ := json.Marshal(y)
+	return string(bx) == string(by)
+}
+
+// SaveConfig 校验、持久化并热更新配置。
+// 只唤醒配置确实变化的任务，避免每次点“关注”都触发所有来源立刻请求上游。
 func (a *App) SaveConfig(ctx context.Context, c *config.Config) error {
 	if err := c.Validate(); err != nil {
 		return err
@@ -103,10 +115,19 @@ func (a *App) SaveConfig(ctx context.Context, c *config.Config) error {
 		return err
 	}
 	a.mu.Lock()
+	old := a.cfg
 	a.cfg = c
 	a.mu.Unlock()
-	for id := range a.wake {
-		a.Wake(id)
+	for _, id := range config.FeedIDs {
+		if !sameJSON(old.Feeds[id], c.Feeds[id]) {
+			a.Wake(id)
+		}
+	}
+	if old.Stock.Enabled != c.Stock.Enabled || !slices.Equal(old.Stock.EventMerchants(), c.Stock.EventMerchants()) {
+		a.Wake("stock")
+	}
+	if !old.Stock.Enabled && c.Stock.Enabled {
+		a.Wake("catalog")
 	}
 	return nil
 }
@@ -241,6 +262,7 @@ func (a *App) Run(ctx context.Context) {
 		wg.Go(func() { a.runFeed(ctx, f) })
 	}
 	wg.Go(func() { a.runStock(ctx) })
+	wg.Go(func() { a.runCatalog(ctx) })
 	wg.Go(func() { a.runPrune(ctx) })
 	wg.Wait()
 }

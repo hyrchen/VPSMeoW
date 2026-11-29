@@ -81,10 +81,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /items/list", auth(s.itemsList))
 	mux.Handle("GET /items/{id}", auth(s.itemRow))
 	mux.Handle("GET /stock", auth(s.stockPage))
+	mux.Handle("GET /stock/m/{id}", auth(s.merchantPage))
+	mux.Handle("GET /stock/watch", auth(s.watchPage))
+	mux.Handle("GET /stock/history", auth(s.eventsPage))
 	mux.Handle("GET /stock/events", auth(s.stockEvents))
 	mux.Handle("GET /stock/recent", auth(s.stockRecent))
-	mux.Handle("GET /stock/products", auth(s.stockProducts))
 	mux.Handle("POST /stock/watch", auth(s.stockWatch))
+	mux.Handle("POST /stock/subscribe", auth(s.stockSubscribe))
+	mux.Handle("POST /stock/refresh", auth(s.stockRefresh))
 	mux.Handle("GET /settings", auth(s.settingsPage))
 	mux.Handle("POST /settings/{section}", auth(s.settingsSave))
 	mux.Handle("POST /actions/test-push", auth(s.testPush))
@@ -449,14 +453,21 @@ var funcs = template.FuncMap{
 		}
 		return line
 	},
-	// dict2 为 watch-btn 片段构造参数。
-	"dict2": func(id string, watching bool) map[string]any { return map[string]any{"ID": id, "Watching": watching} },
-	"merchantKnown": func(list []source.Merchant, id string) bool {
-		for _, m := range list {
-			if m.ID == id {
-				return true
+	// dict 构造模板参数：dict "K1" v1 "K2" v2。
+	"dict": func(kv ...any) map[string]any {
+		m := make(map[string]any, len(kv)/2)
+		for i := 0; i+1 < len(kv); i += 2 {
+			if k, ok := kv[i].(string); ok {
+				m[k] = kv[i+1]
 			}
 		}
-		return false
+		return m
+	},
+	// ratio 返回百分比（0–100），分母为 0 时返回 0。
+	"ratio": func(a, b int) int {
+		if b <= 0 {
+			return 0
+		}
+		return a * 100 / b
 	},
 }

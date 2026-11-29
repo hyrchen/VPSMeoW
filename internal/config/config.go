@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -78,23 +79,41 @@ func (r Rules) HasPositive() bool {
 	return len(r.Keywords)+len(r.Groups)+len(r.Regex)+len(r.Authors)+len(r.PushCategories) > 0
 }
 
+// Stock 为补货监控配置。只有订阅的商家和关注的产品才会请求事件、推送通知。
 type Stock struct {
 	Enabled bool `json:"enabled"`
-	// Push 为总开关：关闭时只记录事件、不推送。
-	Push         bool     `json:"push"`
-	Merchants    []string `json:"merchants"`
-	Keywords     []string `json:"keywords"`
-	Blocked      []string `json:"blocked"`
-	MinCPU       float64  `json:"min_cpu"`
-	MinRAMMB     float64  `json:"min_ram_mb"`
-	MinDiskGB    float64  `json:"min_disk_gb"`
-	MinPortMbps  float64  `json:"min_port_mbps"`
-	MinTrafficGB float64  `json:"min_traffic_gb"`
-	// Watch：重点关注的产品 ID，命中即推送，不受其他条件限制。
+	// Subscribed：订阅全店的商家 ID，这些商家任一产品补货都推送。
+	Subscribed []string `json:"subscribed"`
+	// Watch：单独关注的产品 ID，补货必定推送。
 	Watch       []string `json:"watch"`
 	PushSoldout bool     `json:"push_soldout"`
 	CooldownMin int      `json:"cooldown_min"`
 	StaleMin    int      `json:"stale_min"`
+}
+
+// ProductMerchant 从产品 ID（形如 "dmit:253"）取出商家 ID。
+func ProductMerchant(id string) string {
+	m, _, _ := strings.Cut(id, ":")
+	return m
+}
+
+// EventMerchants 返回需要请求事件的商家：订阅的商家加上关注产品所属商家，去重排序。
+func (s Stock) EventMerchants() []string {
+	set := map[string]bool{}
+	for _, m := range s.Subscribed {
+		set[m] = true
+	}
+	for _, id := range s.Watch {
+		if m := ProductMerchant(id); m != "" {
+			set[m] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for m := range set {
+		out = append(out, m)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func Defaults() *Config {
@@ -135,8 +154,27 @@ func Parse(data []byte) (*Config, error) {
 		if err := json.Unmarshal(data, c); err != nil {
 			return nil, fmt.Errorf("配置 JSON 无效: %w", err)
 		}
+		migrateStock(data, c)
 	}
 	return c, c.Validate()
+}
+
+// migrateStock 兼容 v0.1.x 的旧补货配置：旧版在开启推送时按 merchants 过滤，
+// 这里把它们迁移为订阅商家。旧版未选商家表示“全部”，不再支持，迁移后为空。
+func migrateStock(data []byte, c *Config) {
+	var old struct {
+		Stock struct {
+			Subscribed *[]string `json:"subscribed"`
+			Push       bool      `json:"push"`
+			Merchants  []string  `json:"merchants"`
+		} `json:"stock"`
+	}
+	if json.Unmarshal(data, &old) != nil || old.Stock.Subscribed != nil {
+		return
+	}
+	if old.Stock.Push {
+		c.Stock.Subscribed = old.Stock.Merchants
+	}
 }
 
 func (c *Config) Validate() error {
@@ -178,8 +216,10 @@ func (c *Config) Validate() error {
 	if s.CooldownMin < 0 || s.StaleMin < 1 {
 		return fmt.Errorf("库存冷却时间不能为负数，过期时间至少 1 分钟")
 	}
-	if s.MinCPU < 0 || s.MinRAMMB < 0 || s.MinDiskGB < 0 || s.MinPortMbps < 0 || s.MinTrafficGB < 0 {
-		return fmt.Errorf("库存配置下限不能为负数")
+	for _, id := range s.Watch {
+		if ProductMerchant(id) == "" || !strings.Contains(id, ":") {
+			return fmt.Errorf("关注的产品 ID 格式无效 %q，应为 商家:编号", id)
+		}
 	}
 	return nil
 }

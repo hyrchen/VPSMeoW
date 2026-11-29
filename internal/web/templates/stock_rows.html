@@ -56,7 +56,7 @@
 <table class="striped">
   <thead><tr><th>时间</th><th>事件</th><th>商家</th><th>产品</th><th>说明</th><th>推送</th></tr></thead>
   {{template "stock-rows" .}}
-  {{if not .Groups}}<tbody><tr class="empty"><td colspan="6">{{if or .Query.Merchant .Query.Type .Query.Matched .Query.Q}}没有符合筛选条件的事件。{{else}}暂无事件。StockPing 首次启动只建立基线，之后发生的补货与售罄会实时出现在这里。{{end}}</td></tr></tbody>{{end}}
+  {{if not .Groups}}<tbody><tr class="empty"><td colspan="6">{{if or .Query.Merchant .Query.Type .Query.Matched .Query.Q}}没有符合筛选条件的事件。{{else}}暂无事件。只记录订阅商家和关注套餐所属商家的补货与售罄，订阅后发生的变化会实时出现在这里。{{end}}</td></tr></tbody>{{end}}
 </table>
 </div>
 {{end}}
@@ -64,7 +64,7 @@
 {{define "dash-stock"}}
 <div id="dash-stock" class="table-wrap" data-refresh="/stock/recent">
 <table class="striped compact">
-  {{range .}}{{template "stock-group" .}}{{else}}<tbody><tr class="empty"><td colspan="6">还没有符合条件的补货。可以在设置里调整商家和配置条件，或在库存页关注具体产品。</td></tr></tbody>{{end}}
+  {{range .}}{{template "stock-group" .}}{{else}}<tbody><tr class="empty"><td colspan="6">还没有会推送的补货。到<a href="/stock">补货</a>页订阅商家或关注套餐。</td></tr></tbody>{{end}}
 </table>
 </div>
 {{end}}

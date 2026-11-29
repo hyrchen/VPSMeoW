@@ -223,6 +223,42 @@ td a:hover { color: var(--vm-accent); text-decoration: underline; }
 .toolbar select:focus, .toolbar input:focus { border-color: #9ca3af; box-shadow: 0 0 0 2px rgba(156, 163, 175, 0.25); }
 .toolbar select.active { background-color: var(--vm-accent-soft); border-color: #f3c9ad; }
 
+/* 补货：子导航、页头、商家卡片墙 */
+.subnav { display: flex; justify-content: flex-start; gap: 0.25rem; margin-bottom: 1.25rem; border-bottom: 1px solid var(--vm-line); }
+.subnav a { padding: 0.5rem 0.9rem; margin: 0 0 -1px !important; border-bottom: 2px solid transparent; border-radius: 0; color: var(--vm-muted); text-decoration: none; }
+.subnav a:hover { color: inherit; }
+.subnav a[aria-current="page"] { color: var(--vm-accent); border-bottom-color: var(--vm-accent); font-weight: 600; }
+.page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.page-head h1 { font-size: 1.6rem; margin: 0 0 0.25rem; }
+.page-head p { margin: 0; }
+.page-meta { display: flex; align-items: center; gap: 0.75rem; }
+.crumb { font-size: 0.85rem; margin: 0 0 0.25rem !important; }
+.crumb a { color: var(--vm-muted); }
+.listen { margin: 0.25rem 0 1.25rem; }
+.group-title { font-size: 0.95rem; margin: 1.5rem 0 0.75rem; }
+.group-title .muted { font-weight: 400; }
+.mid { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; color: var(--vm-muted); font-weight: 400; }
+.up { color: var(--vm-good); }
+.mgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 0.9rem; }
+.mcard { background: var(--vm-surface); border: 1px solid var(--vm-line); border-radius: 12px; padding: 1rem 1.1rem; margin: 0; box-shadow: none; display: flex; flex-direction: column; gap: 0.7rem; }
+.mcard.subscribed { border-color: #f0c9ac; box-shadow: inset 3px 0 0 var(--vm-accent); }
+.mcard-head { display: grid; grid-template-columns: auto 1fr; column-gap: 0.55rem; align-items: center; text-decoration: none; color: inherit; }
+.mcard-head:hover .mname { color: var(--vm-accent); }
+.mdot { width: 8px; height: 8px; border-radius: 50%; background: #c4c7cc; }
+.mdot.up { background: var(--vm-good); }
+.mname { font-weight: 700; font-size: 1.02rem; }
+.mcard-head .mid { grid-column: 2; }
+.mbar { height: 6px; border-radius: 3px; background: #ece9e5; overflow: hidden; }
+.mbar i { display: block; height: 100%; background: var(--vm-good); border-radius: 3px; }
+.mnums { display: flex; gap: 1rem; font-size: 0.88rem; }
+.mnums b { font-size: 1rem; }
+.mnums .watched { color: var(--vm-accent); margin-left: auto; }
+.mfoot { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-top: auto; }
+button.sub-btn { width: auto; margin: 0; padding: 0.3rem 0.8rem; font-size: 0.85rem; background: var(--vm-surface); color: #374151; border: 1px solid var(--vm-line); white-space: nowrap; }
+button.sub-btn:hover { border-color: var(--vm-accent); color: var(--vm-accent); background: var(--vm-surface); }
+button.sub-btn.on { background: var(--vm-accent-soft); color: var(--vm-accent); border-color: #f0c9ac; }
+button.sub-btn.large { padding: 0.5rem 1.1rem; font-size: 0.95rem; }
+
 @media (max-width: 960px) {
   .dash-grid, .settings { grid-template-columns: 1fr; }
   .toc { position: static; flex-direction: row; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; }

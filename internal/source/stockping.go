@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"sync"
+	"strings"
 	"time"
 )
 
@@ -75,22 +75,15 @@ type Merchant struct {
 type StockPing struct {
 	Base   string
 	Client *http.Client
-
-	mu    sync.Mutex
-	cache map[string]cached
-}
-
-type cached struct {
-	at   time.Time
-	data []byte
 }
 
 func NewStockPing(c *http.Client) *StockPing {
-	return &StockPing{Base: StockPingBase, Client: c, cache: map[string]cached{}}
+	return &StockPing{Base: StockPingBase, Client: c}
 }
 
 // Events 拉取 since 之后的事件；since<0 表示只取最新一条（用于建立基线），wait>0 为长轮询秒数。
-func (s *StockPing) Events(ctx context.Context, since int64, wait int) (*EventsResp, error) {
+// merchants 非空时只返回这些商家的事件；返回的 next 仍是全局序号，可直接作为下一次的 since。
+func (s *StockPing) Events(ctx context.Context, since int64, wait int, merchants []string) (*EventsResp, error) {
 	q := url.Values{}
 	if since < 0 {
 		q.Set("limit", "1")
@@ -100,6 +93,9 @@ func (s *StockPing) Events(ctx context.Context, since int64, wait int) (*EventsR
 	}
 	if wait > 0 {
 		q.Set("wait", strconv.Itoa(wait))
+	}
+	if len(merchants) > 0 {
+		q.Set("merchant", strings.Join(merchants, ","))
 	}
 	body, err := get(ctx, s.Client, s.Base+"/v1/events?"+q.Encode(), "application/json")
 	if err != nil {
@@ -112,28 +108,11 @@ func (s *StockPing) Events(ctx context.Context, since int64, wait int) (*EventsR
 	return &r, nil
 }
 
-// cachedGet 对面板类查询做短时缓存，避免页面刷新频繁打上游。
-func (s *StockPing) cachedGet(ctx context.Context, path string, ttl time.Duration) ([]byte, error) {
-	s.mu.Lock()
-	c, ok := s.cache[path]
-	s.mu.Unlock()
-	if ok && time.Since(c.at) < ttl {
-		return c.data, nil
-	}
-	body, err := get(ctx, s.Client, s.Base+path, "application/json")
-	if err != nil {
-		return nil, fmt.Errorf("StockPing 请求失败: %w", err)
-	}
-	s.mu.Lock()
-	s.cache[path] = cached{at: time.Now(), data: body}
-	s.mu.Unlock()
-	return body, nil
-}
-
+// Merchants 返回商家列表。调用方（目录）负责低频缓存。
 func (s *StockPing) Merchants(ctx context.Context) ([]Merchant, error) {
-	body, err := s.cachedGet(ctx, "/v1/merchants", 5*time.Minute)
+	body, err := get(ctx, s.Client, s.Base+"/v1/merchants", "application/json")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("StockPing 商家列表请求失败: %w", err)
 	}
 	var r struct {
 		Merchants []Merchant `json:"merchants"`
@@ -144,12 +123,11 @@ func (s *StockPing) Merchants(ctx context.Context) ([]Merchant, error) {
 	return r.Merchants, nil
 }
 
-// AllProducts 返回全部产品（含售罄），用于浏览与关注。
-// 全量约 2000 条，gzip 后约 70KB（Go 默认请求 gzip）；缓存 30 秒，避免频繁打上游。
+// AllProducts 返回全部产品（含售罄）。全量约 2000 条，gzip 后约 70KB（Go 默认请求 gzip）。
 func (s *StockPing) AllProducts(ctx context.Context) ([]Product, error) {
-	body, err := s.cachedGet(ctx, "/v1/products", 30*time.Second)
+	body, err := get(ctx, s.Client, s.Base+"/v1/products", "application/json")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("StockPing 产品列表请求失败: %w", err)
 	}
 	var r struct {
 		Products []Product `json:"products"`
