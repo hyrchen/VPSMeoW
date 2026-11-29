@@ -89,7 +89,7 @@ func TestPagesRender(t *testing.T) {
 	})
 
 	dash := get("/")
-	for _, want := range []string{"接口状态", "NodeSeek", "AI 接口", "最新简报正文", "待重试", "docker logs", "user-pill", "dlg-account"} {
+	for _, want := range []string{"接口状态", "NodeSeek", "AI 接口", "最新简报正文", "待重试", "docker logs", "user-menu", "dlg-account"} {
 		if !strings.Contains(dash, want) {
 			t.Errorf("总览缺少 %q", want)
 		}
@@ -212,7 +212,7 @@ func TestChangePasswordRequiresCurrent(t *testing.T) {
 		t.Fatalf("两次密码不一致应拒绝: %s", w.Body.String())
 	}
 	form.Set("password2", "n3w")
-	if w := hx("/actions/password", form); !strings.Contains(w.Body.String(), "flash ok") {
+	if w := hx("/actions/password", form); !strings.Contains(w.Body.String(), `data-flash="success"`) {
 		t.Fatalf("应修改成功: %s", w.Body.String())
 	}
 	if c, _ := s.loadCredential(context.Background()); c.User != "root" {

@@ -1,55 +1,63 @@
 {{define "item-card"}}
-<article class="item{{if ne .Status "matched"}} item-off{{end}}" id="item-{{.ID}}">
-  <div class="item-meta">
-    <span class="src src-{{.Source}}">{{sourceName .Source}}</span>
-    {{if .Category}}<span class="muted">{{catName .Source .Category}}</span>{{end}}
-    {{if .Author}}<span class="muted">@{{.Author}}</span>{{end}}
-    <time class="muted" datetime="{{fmtFull .Published}}" title="{{fmtFull .Published}}">{{ago .Published}}</time>
-    <span class="spacer"></span>
-    {{if eq .Status "filtered"}}<span class="tag off" title="{{why .RuleReason}}">未命中</span>{{else if eq .Status "baseline"}}<span class="tag off" title="首次扫描或超过 24 小时的旧内容，不处理">基线</span>{{end}}
-    {{if eq .PushStatus "sent"}}<span class="push sent" title="已推送 {{fmtFull .PushedAt}}">已推送</span>
-    {{else if eq .PushStatus "pending"}}<span class="push pending" title="{{.PushError}}">待推送</span>
-    {{else if eq .PushStatus "dropped"}}<span class="push dropped" title="{{.PushError}}">已丢弃</span>{{end}}
-  </div>
-  <h3 class="item-title"><a href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a></h3>
-  {{if .Summary}}<p class="item-sum">{{.Summary}}</p>{{end}}
-  {{if and (eq .Status "matched") .RuleReason (ne .RuleReason "全部接收")}}<p class="item-why muted">命中：{{why .RuleReason}}</p>{{end}}
+<article class="card mb-3 gap-2 py-4{{if ne .Status "matched"}} bg-transparent opacity-70 shadow-none{{end}}" id="item-{{.ID}}" data-size="sm">
+  <header>
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      <span class="font-medium text-foreground">{{sourceName .Source}}</span>
+      {{if .Category}}<span>{{catName .Source .Category}}</span>{{end}}
+      {{if .Author}}<span>@{{.Author}}</span>{{end}}
+      <time datetime="{{fmtFull .Published}}" title="{{fmtFull .Published}}">{{ago .Published}}</time>
+      <span class="ms-auto flex items-center gap-1.5">
+        {{if eq .Status "filtered"}}<span class="badge" data-variant="outline" title="{{why .RuleReason}}">未命中</span>{{else if eq .Status "baseline"}}<span class="badge" data-variant="outline" title="首次扫描或超过 24 小时的旧内容，不处理">基线</span>{{end}}
+        {{if eq .PushStatus "sent"}}<span class="badge" data-variant="success" title="已推送 {{fmtFull .PushedAt}}">已推送</span>
+        {{else if eq .PushStatus "pending"}}<span class="badge" data-variant="warning" title="{{.PushError}}">待推送</span>
+        {{else if eq .PushStatus "dropped"}}<span class="badge" data-variant="secondary" title="{{.PushError}}">已丢弃</span>{{end}}
+      </span>
+    </div>
+    <h3 class="text-sm font-medium leading-snug"><a class="hover:underline" href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a></h3>
+  </header>
+  {{if or .Summary (and (eq .Status "matched") .RuleReason (ne .RuleReason "全部接收"))}}
+  <section class="grid gap-1.5">
+    {{if .Summary}}<p class="line-clamp-2 max-w-3xl text-sm text-muted-foreground">{{.Summary}}</p>{{end}}
+    {{if and (eq .Status "matched") .RuleReason (ne .RuleReason "全部接收")}}<p class="text-xs text-muted-foreground">命中：{{why .RuleReason}}</p>{{end}}
+  </section>
+  {{end}}
 </article>
 {{end}}
 
 {{define "item-rows"}}
 {{range .Items}}{{template "item-card" .}}{{end}}
 {{if .Next}}
-<button class="secondary outline more" hx-get="/items/history?source={{.Query.Source}}&view={{.Query.View}}&q={{.Query.Q}}&before={{.Next}}" hx-target="this" hx-swap="outerHTML">加载更多</button>
+<button class="btn w-full" data-variant="outline" hx-get="/items/history?source={{.Query.Source}}&view={{.Query.View}}&q={{.Query.Q}}&before={{.Next}}" hx-target="this" hx-swap="outerHTML">加载更多</button>
 {{end}}
 {{end}}
 
 {{define "item-list"}}
 <div id="item-list" {{if and (not .Query.Q) (ne .Query.View "pushed")}}data-live="item"{{end}}>
   {{template "item-rows" .}}
-  {{if not .Items}}<p class="empty">
-    {{if ne .Query.View "all"}}{{if eq .Query.View "pushed"}}还没有已推送的文章{{else}}还没有命中规则的文章{{end}}{{if or .Query.Q .Query.Source}}（当前有筛选条件）{{end}}。
-      <a href="/items/history?source={{.Query.Source}}&view=all&q={{.Query.Q}}">查看全部已抓取的文章</a>，或到<a href="/items">规则</a>里调整条件。
-    {{else if or .Query.Q .Query.Source}}没有符合筛选条件的文章。<a href="/items/history?view=all">清除筛选</a>
-    {{else}}还没有抓取到文章。来源首次扫描只建立基线，之后的新文章才会出现在这里。{{end}}
-  </p>{{end}}
+  {{if not .Items}}
+    {{if or .Query.Q .Query.Source}}{{template "empty" (dict "Icon" "search" "Title" "没有符合筛选条件的文章" "Desc" "换个关键词，或切换到“全部（含未命中）”看看。" "Href" "/items/history?view=all" "Action" "清除筛选")}}
+    {{else if eq .Query.View "pushed"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有推送过文章" "Desc" "命中要求推送的规则后会出现在这里。")}}
+    {{else if eq .Query.View "all"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有抓取到文章" "Desc" "来源首次扫描只建立基线，之后的新文章才会出现在这里。")}}
+    {{else}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有命中规则的文章" "Desc" "可以查看全部已抓取的文章，或到规则页调整条件。" "Href" "/items/history?view=all" "Action" "查看全部文章")}}{{end}}
+  {{end}}
 </div>
 {{end}}
 
 {{define "items-history"}}{{template "head" .}}
+{{template "page-title" (dict "Title" "文章" "Desc" "各来源抓取到的文章，新文章会实时出现。")}}
 {{template "items-nav" .Tab}}
 {{with .Data}}
-<form class="toolbar" hx-get="/items/history" hx-target="#item-list" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" onsubmit="return false">
-  <select name="source" aria-label="来源">
+<form class="toolbar mb-4 flex flex-wrap items-center gap-2" hx-get="/items/history" hx-target="#item-list" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" onsubmit="return false">
+  <select class="select h-9 w-auto" name="source" aria-label="来源">
     <option value="">全部来源</option>
     {{range .Feeds}}<option value="{{.ID}}" {{if eq $.Data.Query.Source .ID}}selected{{end}}>{{.Name}}</option>{{end}}
   </select>
-  <select name="view" aria-label="范围">
+  <select class="select h-9 w-auto" name="view" aria-label="范围">
     <option value="matched" {{if eq .Query.View "matched"}}selected{{end}}>命中规则</option>
     <option value="pushed" {{if eq .Query.View "pushed"}}selected{{end}}>已推送</option>
     <option value="all" {{if eq .Query.View "all"}}selected{{end}}>全部（含未命中）</option>
   </select>
-  <input type="search" name="q" placeholder="搜索标题、摘要、作者" value="{{.Query.Q}}" aria-label="搜索">
+  <input class="input h-9 min-w-48 flex-1" type="search" name="q" placeholder="搜索标题、摘要、作者" value="{{.Query.Q}}" aria-label="搜索">
 </form>
 {{template "item-list" .}}
 {{end}}
@@ -57,106 +65,127 @@
 
 {{define "item-rules"}}{{template "head" .}}
 {{$cfg := .Cfg}}
+<div class="mb-6 flex flex-wrap items-end justify-between gap-4">
+  <div class="space-y-1">
+    <h1 class="text-2xl font-semibold tracking-tight">文章</h1>
+    <p class="text-sm text-muted-foreground">新文章命中任意一条启用的规则即为命中；其中有一条要求推送就推送，否则只进历史和简报。</p>
+  </div>
+  <a class="btn" href="/items/rules/new">{{template "icon" "plus"}}新建规则</a>
+</div>
 {{template "items-nav" .Tab}}
-<header class="page-head">
-  <div>
-    <h1>文章规则</h1>
-    <p class="muted">新文章命中任意一条启用的规则即为命中；其中有一条要求推送就推送，否则只进文章历史和简报。</p>
-  </div>
-  <div class="page-meta"><a role="button" href="/items/rules/new">新建规则</a></div>
-</header>
 
-<div class="rule-list">
-{{range $cfg.ItemRules}}
-  <div class="rule-row{{if not .Enabled}} off{{end}}" id="rule-{{.ID}}">
+{{if $cfg.ItemRules}}
+<div class="item-group gap-0! mb-6 overflow-hidden [&>hr]:my-0! rounded-xl border bg-card">
+{{range $i, $r := $cfg.ItemRules}}{{if $i}}<hr>{{end}}
+  <div class="item rounded-none border-0{{if not .Enabled}} opacity-60{{end}}" data-size="sm" id="rule-{{.ID}}">
     {{template "rule-toggle" (dict "Kind" "item" "ID" .ID "On" .Enabled)}}
-    <a class="rule-main" href="/items/rules/{{.ID}}">
-      <span class="rule-name">{{.Name}}</span>
-      <span class="rule-sum muted small">{{sourceNames .Sources}} · {{matchSummary .}}</span>
-    </a>
-    <span class="rule-action {{if .Push}}push{{end}}">{{if .Push}}推送{{else}}只进简报{{end}}</span>
-    <button type="button" class="link danger" hx-post="/rules/item/{{.ID}}/delete" hx-target="closest .rule-row" hx-swap="outerHTML" hx-confirm="删除规则「{{.Name}}」？">删除</button>
+    <section class="min-w-0">
+      <h3><a class="hover:underline" href="/items/rules/{{.ID}}">{{.Name}}</a></h3>
+      <p class="truncate">{{sourceNames .Sources}} · {{matchSummary .}}</p>
+    </section>
+    <aside class="gap-2">
+      <span class="badge" data-variant="{{if .Push}}primary{{else}}secondary{{end}}">{{if .Push}}推送{{else}}只进简报{{end}}</span>
+      <a class="btn" data-variant="ghost" data-size="icon-sm" href="/items/rules/{{.ID}}" aria-label="编辑「{{.Name}}」">{{template "icon" "pencil"}}</a>
+      <button type="button" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="删除「{{.Name}}」" hx-post="/rules/item/{{.ID}}/delete" hx-target="closest .item" hx-swap="outerHTML" hx-confirm="删除规则「{{.Name}}」？">{{template "icon" "trash"}}</button>
+    </aside>
   </div>
-{{else}}
-  <p class="empty">还没有文章规则，新文章都不会命中。点“新建规则”添加一条。</p>
 {{end}}
 </div>
+{{else}}
+<div class="mb-6">{{template "empty" (dict "Icon" "newspaper" "Title" "还没有文章规则" "Desc" "没有规则时新文章都不会命中。" "Href" "/items/rules/new" "Action" "新建规则")}}</div>
+{{end}}
 
-<details class="card fold">
-  <summary>来源设置 <span class="muted small">抓取开关与轮询间隔</span></summary>
-  <form hx-post="/settings/feeds" hx-target="find .result">
-    <table class="plain">
-      <thead><tr><th>来源</th><th>抓取</th><th>轮询间隔（秒）</th><th></th></tr></thead>
-      <tbody>
-      {{range .Data.Feeds}}{{$f := index $cfg.Feeds .ID}}
-      <tr>
-        <td><a href="{{.HomeURL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a></td>
-        <td><input type="checkbox" role="switch" name="{{.ID}}_enabled" aria-label="抓取 {{.Name}}" {{if $f.Enabled}}checked{{end}}></td>
-        <td><input class="num-input" name="{{.ID}}_interval" type="number" min="5" max="86400" value="{{$f.IntervalSec}}" aria-label="{{.Name}} 轮询间隔"></td>
-        <td class="actions-cell"><button type="button" class="secondary outline small-btn" hx-post="/actions/run/{{.ID}}" hx-target="next .result">立即抓取</button><span class="result"></span></td>
-      </tr>
-      {{end}}
-      </tbody>
-    </table>
-    <div class="actions"><button type="submit">保存</button><span class="result"></span></div>
+<details class="card group gap-0! py-0!">
+  <summary class="w-full cursor-pointer justify-between px-6 py-5 font-medium"><span>来源设置 <span class="ms-2 text-sm font-normal text-muted-foreground">抓取开关与轮询间隔</span></span><span class="transition-transform group-open:rotate-180">{{template "icon" "chevron-down"}}</span></summary>
+  <form class="form pb-6" hx-post="/settings/feeds" hx-swap="none">
+    <section class="px-0!">
+      <table class="table">
+        <thead><tr><th class="ps-6">来源</th><th>抓取</th><th>轮询间隔（秒）</th><th class="pe-6"></th></tr></thead>
+        <tbody>
+        {{range .Data.Feeds}}{{$f := index $cfg.Feeds .ID}}
+        <tr>
+          <td class="ps-6"><a class="inline-flex items-center gap-1 font-medium hover:underline" href="{{.HomeURL}}" target="_blank" rel="noopener noreferrer">{{.Name}}{{template "icon" "external"}}</a></td>
+          <td><input type="checkbox" role="switch" class="input" name="{{.ID}}_enabled" aria-label="抓取 {{.Name}}" {{if $f.Enabled}}checked{{end}}></td>
+          <td><input class="input h-8 w-28" name="{{.ID}}_interval" type="number" min="5" max="86400" value="{{$f.IntervalSec}}" aria-label="{{.Name}} 轮询间隔"></td>
+          <td class="pe-6 text-end"><button type="button" class="btn" data-variant="outline" data-size="sm" hx-post="/actions/run/{{.ID}}" hx-swap="none">{{template "icon" "play"}}立即抓取</button></td>
+        </tr>
+        {{end}}
+        </tbody>
+      </table>
+    </section>
+    <footer class="mt-4 border-t px-6 pt-4"><button type="submit" class="btn">保存</button></footer>
   </form>
 </details>
 {{template "foot" .}}{{end}}
 
 {{define "item-rule-form"}}{{template "head" .}}
-{{template "items-nav" .Tab}}
 {{with .Data}}{{$r := .Rule}}
-<div class="form-page">
-<p class="crumb"><a href="/items">文章规则</a> /</p>
-<h1>{{if .New}}新建文章规则{{else}}编辑规则{{end}}</h1>
-<form class="card" hx-post="/items/rules/{{if .New}}new{{else}}{{$r.ID}}{{end}}" hx-target="find .result">
-  <div class="grid2">
-    <label>名称<input name="name" value="{{$r.Name}}" required placeholder="如：NodeSeek 黑五"></label>
-    <label>命中后<select name="action">
-      <option value="push" {{if $r.Push}}selected{{end}}>单条推送到 MeoW</option>
-      <option value="digest" {{if not $r.Push}}selected{{end}}>只进文章历史和简报</option>
-    </select></label>
-  </div>
-  <label class="inline"><input type="checkbox" role="switch" name="enabled" {{if $r.Enabled}}checked{{end}}>启用</label>
-
-  <fieldset>
-    <legend>来源 <small class="muted">不选为全部来源</small></legend>
-    <div class="chips">{{range .Feeds}}<label><input type="checkbox" name="sources" value="{{.ID}}" {{if inList .ID $r.Sources}}checked{{end}}>{{.Name}}</label>{{end}}</div>
-  </fieldset>
-
-  <fieldset>
-    <legend>条件 <small class="muted">下面任意一项满足即命中</small></legend>
-    <label class="inline"><input type="checkbox" role="switch" name="pass_all" {{if $r.PassAll}}checked{{end}} data-toggle-hide="#conds">全部接收（来源的新文章都命中，只受屏蔽词约束）</label>
-    <div id="conds" {{if $r.PassAll}}hidden{{end}}>
-      <label>匹配范围<select name="scope">
-        <option value="all" {{if eq $r.Match.Scope "all"}}selected{{end}}>标题 + 摘要</option>
-        <option value="title" {{if eq $r.Match.Scope "title"}}selected{{end}}>仅标题</option>
-        <option value="summary" {{if eq $r.Match.Scope "summary"}}selected{{end}}>仅摘要</option>
-      </select></label>
-      <div class="grid2">
-        <label>关键词<textarea name="keywords" rows="3" placeholder="每行一个或逗号分隔">{{lines $r.Match.Keywords}}</textarea></label>
-        <label>组合词<textarea name="groups" rows="3" placeholder="每行一组，用 + 连接，组内全部出现才算，如 香港+CN2">{{groupLines $r.Match.Groups}}</textarea></label>
-        <label>正则<textarea name="regex" rows="2" placeholder="每行一个，不区分大小写，如 年付\s*\d+">{{lines $r.Match.Regex}}</textarea></label>
-        <label>作者<textarea name="authors" rows="2" placeholder="每行一个，精确匹配用户名">{{lines $r.Match.Authors}}</textarea></label>
+<nav class="mb-2 text-sm text-muted-foreground"><a class="hover:text-foreground" href="/items">文章规则</a> / {{if .New}}新建{{else}}{{$r.Name}}{{end}}</nav>
+{{template "page-title" (dict "Title" (or (and .New "新建文章规则") "编辑文章规则"))}}
+<form class="form grid max-w-3xl gap-6" hx-post="/items/rules/{{if .New}}new{{else}}{{$r.ID}}{{end}}" hx-swap="none">
+  <div class="card">
+    <header><h2>基本信息</h2></header>
+    <section class="grid gap-5">
+      <div class="grid gap-5 sm:grid-cols-2">
+        <div class="field"><label for="r-name">名称</label><input type="text" id="r-name" name="name" value="{{$r.Name}}" required placeholder="如：NodeSeek 黑五"></div>
+        <div class="field"><label for="r-action">命中后</label><select id="r-action" name="action">
+          <option value="push" {{if $r.Push}}selected{{end}}>单条推送到 MeoW</option>
+          <option value="digest" {{if not $r.Push}}selected{{end}}>只进文章历史和简报</option>
+        </select></div>
       </div>
-      <fieldset class="sub">
-        <legend>NodeSeek 版块 <small class="muted">这些版块的新帖直接命中</small></legend>
-        <div class="chips">{{range $slug, $name := .NodeSeek.Categories}}<label><input type="checkbox" name="push_categories" value="{{$slug}}" {{if inList $slug $r.Match.PushCategories}}checked{{end}}>{{$name}}</label>{{end}}</div>
+      {{template "switch-field" (dict "Name" "enabled" "Label" "启用" "On" $r.Enabled)}}
+      <fieldset class="fieldset">
+        <legend data-variant="label">来源</legend>
+        <p class="-mt-2 text-sm text-muted-foreground">不选为全部来源。</p>
+        <div class="flex flex-wrap gap-2">{{range .Feeds}}{{template "chip" (dict "Name" "sources" "Value" .ID "Label" .Name "On" (inList .ID $r.Sources))}}{{end}}</div>
       </fieldset>
-    </div>
-  </fieldset>
+    </section>
+  </div>
 
-  <fieldset>
-    <legend>排除 <small class="muted">满足任一项就不算命中这条规则</small></legend>
-    <label>屏蔽词<textarea name="blocked" rows="2" placeholder="每行一个或逗号分隔">{{lines $r.Match.Blocked}}</textarea></label>
-    <fieldset class="sub">
-      <legend>只看这些 NodeSeek 版块 <small class="muted">不选为不限制</small></legend>
-      <div class="chips">{{range $slug, $name := .NodeSeek.Categories}}<label><input type="checkbox" name="categories" value="{{$slug}}" {{if inList $slug $r.Match.Categories}}checked{{end}}>{{$name}}</label>{{end}}</div>
-    </fieldset>
-  </fieldset>
+  <div class="card">
+    <header><h2>条件</h2><p>下面任意一项满足即命中。</p></header>
+    <section class="grid gap-5">
+      {{template "switch-field" (dict "Name" "pass_all" "Label" "全部接收" "Desc" "来源的新文章都命中，只受下方屏蔽词约束。" "On" $r.PassAll)}}
+      <div id="conds" class="grid gap-5" {{if $r.PassAll}}hidden{{end}}>
+        <div class="field"><label for="r-scope">匹配范围</label><select id="r-scope" name="scope">
+          <option value="all" {{if eq $r.Match.Scope "all"}}selected{{end}}>标题 + 摘要</option>
+          <option value="title" {{if eq $r.Match.Scope "title"}}selected{{end}}>仅标题</option>
+          <option value="summary" {{if eq $r.Match.Scope "summary"}}selected{{end}}>仅摘要</option>
+        </select></div>
+        <div class="grid gap-5 sm:grid-cols-2">
+          <div class="field"><label for="r-kw">关键词</label><textarea id="r-kw" name="keywords" rows="3" placeholder="每行一个或逗号分隔">{{lines $r.Match.Keywords}}</textarea></div>
+          <div class="field"><label for="r-grp">组合词</label><textarea id="r-grp" name="groups" rows="3" placeholder="每行一组，用 + 连接，如 香港+CN2">{{groupLines $r.Match.Groups}}</textarea><p>组内的词全部出现才算命中。</p></div>
+          <div class="field"><label for="r-re">正则</label><textarea id="r-re" name="regex" rows="2" class="font-mono text-xs" placeholder="每行一个，不区分大小写，如 年付\s*\d+">{{lines $r.Match.Regex}}</textarea></div>
+          <div class="field"><label for="r-au">作者</label><textarea id="r-au" name="authors" rows="2" placeholder="每行一个，精确匹配用户名">{{lines $r.Match.Authors}}</textarea></div>
+        </div>
+        <fieldset class="fieldset">
+          <legend data-variant="label">NodeSeek 版块</legend>
+          <p class="-mt-2 text-sm text-muted-foreground">这些版块的新帖直接命中。</p>
+          <div class="flex flex-wrap gap-2">{{range $slug, $name := .NodeSeek.Categories}}{{template "chip" (dict "Name" "push_categories" "Value" $slug "Label" $name "On" (inList $slug $r.Match.PushCategories))}}{{end}}</div>
+        </fieldset>
+      </div>
+    </section>
+  </div>
 
-  <div class="actions"><button type="submit">保存</button><a href="/items" class="secondary">取消</a><span class="result"></span></div>
+  <div class="card">
+    <header><h2>排除</h2><p>满足任一项就不算命中这条规则，不影响其他规则。</p></header>
+    <section class="grid gap-5">
+      <div class="field"><label for="r-bl">屏蔽词</label><textarea id="r-bl" name="blocked" rows="2" placeholder="每行一个或逗号分隔">{{lines $r.Match.Blocked}}</textarea></div>
+      <fieldset class="fieldset">
+        <legend data-variant="label">只看这些 NodeSeek 版块</legend>
+        <p class="-mt-2 text-sm text-muted-foreground">不选为不限制。</p>
+        <div class="flex flex-wrap gap-2">{{range $slug, $name := .NodeSeek.Categories}}{{template "chip" (dict "Name" "categories" "Value" $slug "Label" $name "On" (inList $slug $r.Match.Categories))}}{{end}}</div>
+      </fieldset>
+    </section>
+  </div>
+
+  <div class="flex items-center gap-2">
+    <button type="submit" class="btn">保存规则</button>
+    <a class="btn" data-variant="ghost" href="/items">取消</a>
+  </div>
 </form>
-</div>
 {{end}}
 {{template "foot" .}}{{end}}
+
+{{/* 多选标签：外观为可切换的胶囊按钮，内部是普通复选框。参数：Name Value Label On。 */}}
+{{define "chip"}}<label class="btn chip" data-variant="outline" data-size="sm"><input type="checkbox" name="{{.Name}}" value="{{.Value}}" {{if .On}}checked{{end}}>{{.Label}}</label>{{end}}

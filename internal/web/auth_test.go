@@ -125,13 +125,13 @@ func TestAIKeyBoundToBaseURL(t *testing.T) {
 	cookies := w.Result().Cookies()
 
 	form := url.Values{"enabled": {"on"}, "base_url": {"https://api.deepseek.com/v1"}, "api_key": {"sk-real"}, "model": {"m"}, "timeout_sec": {"60"}}
-	if w := post(h, "/settings/ai", form, cookies...); !strings.Contains(w.Body.String(), "flash ok") {
+	if w := post(h, "/settings/ai", form, cookies...); !strings.Contains(w.Body.String(), `data-flash="success"`) {
 		t.Fatalf("首次保存应成功: %s", w.Body.String())
 	}
 	// 只改模型、Key 留空：沿用已保存的 Key。
 	form.Set("api_key", "")
 	form.Set("model", "m2")
-	if w := post(h, "/settings/ai", form, cookies...); !strings.Contains(w.Body.String(), "flash ok") {
+	if w := post(h, "/settings/ai", form, cookies...); !strings.Contains(w.Body.String(), `data-flash="success"`) {
 		t.Fatalf("不改地址时 Key 留空应可保存: %s", w.Body.String())
 	}
 	// 改地址、Key 留空：拒绝，防止把旧 Key 发往新地址。

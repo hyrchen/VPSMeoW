@@ -47,6 +47,7 @@ type Server struct {
 	limiter    *loginLimiter
 	// hashSem 限制同时进行的 PBKDF2 计算，避免并发登录请求打满 CPU。
 	hashSem chan struct{}
+	static  http.Handler
 }
 
 // assetVersion 为内嵌静态文件内容的短哈希，拼到资源 URL 上。
@@ -70,6 +71,10 @@ func New(a *app.App) (*Server, error) {
 		return nil, fmt.Errorf("模板解析失败: %w", err)
 	}
 	s := &Server{App: a, tmpl: tmpl, limiter: newLoginLimiter(), hashSem: make(chan struct{}, 2)}
+	sub, _ := fs.Sub(staticFS, "static")
+	if s.static, err = newStaticHandler(sub); err != nil {
+		return nil, fmt.Errorf("加载静态资源失败: %w", err)
+	}
 	b := make([]byte, 12)
 	rand.Read(b)
 	s.setupToken = hex.EncodeToString(b)
@@ -87,8 +92,7 @@ func New(a *app.App) (*Server, error) {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	static, _ := fs.Sub(staticFS, "static")
-	mux.Handle("GET /static/", http.StripPrefix("/static/", cacheStatic(http.FileServerFS(static))))
+	mux.Handle("GET /static/", http.StripPrefix("/static", s.static))
 
 	mux.HandleFunc("GET /setup", s.setupPage)
 	mux.HandleFunc("POST /setup", s.setupSubmit)
@@ -132,13 +136,6 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.Handle("GET /stock/m/{id}", http.RedirectHandler("/stock/rules/new", http.StatusMovedPermanently))
 	return securityHeaders(mux)
-}
-
-func cacheStatic(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		h.ServeHTTP(w, r)
-	})
 }
 
 func securityHeaders(h http.Handler) http.Handler {
@@ -540,6 +537,14 @@ var funcs = template.FuncMap{
 		return strings.Join(parts, "；")
 	},
 	"inList": func(v string, list []string) bool { return slices.Contains(list, v) },
+	// tabs 构造子导航：tabs 地址1 名称1 是否当前1 地址2 ……
+	"tabs": func(kv ...any) [][]any {
+		var out [][]any
+		for i := 0; i+2 < len(kv); i += 3 {
+			out = append(out, []any{kv[i], kv[i+1], kv[i+2]})
+		}
+		return out
+	},
 	// initial 取用户名首字（按字符而不是字节），用作头像。
 	"initial": func(s string) string {
 		for _, r := range s {

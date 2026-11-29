@@ -87,7 +87,14 @@ internal/
   ai/               OpenAI 兼容接口（生成简报）
   notify/           MeoW 推送
   app/              采集调度、去重、推送重试、告警、SSE 广播
-  web/              登录、页面（html/template + htmx + Pico.css）、SSE
+  web/              登录、页面（html/template + htmx + Basecoat）、SSE
+    ui/             样式源文件（Tailwind CSS v4 + Basecoat），生成 static/app.css
+```
+
+修改 `internal/web/ui/` 或模板里的 class 后，用 [Tailwind 独立版 CLI](https://github.com/tailwindlabs/tailwindcss/releases)（无需 Node）重新生成样式：
+
+```bash
+tailwindcss -i internal/web/ui/app.css -o internal/web/static/app.css --minify
 ```
 
 ## 📄 许可证
