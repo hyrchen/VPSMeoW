@@ -5,7 +5,7 @@
 """
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 OUT = Path(__file__).parent
 S = 216
@@ -18,6 +18,9 @@ RED = (200, 40, 40)
 INK = (55, 65, 81)
 WHITE = (255, 255, 255)
 BLUE = (29, 78, 216)
+PINK = (255, 170, 150)
+EYE = (40, 30, 28)
+WHISKER = (230, 200, 190)
 
 
 def canvas(bg):
@@ -78,19 +81,47 @@ def digest_icon():
     save(im, "digest")
 
 
+def soft(mask, r):
+    """模糊后二值化，把多边形尖角磨圆；r 为相对画布的模糊半径。"""
+    return mask.filter(ImageFilter.GaussianBlur(r * W)).point(lambda v: 255 if v > 128 else 0)
+
+
+def fill_mask(im, mask, color):
+    im.paste(Image.new("RGBA", im.size, color), (0, 0), mask)
+
+
 def system_icon():
-    """系统：VPSMeoW 猫头（与管理页 favicon 同形）。"""
-    im, d = canvas(ORANGE)
-    # 原 favicon 为 32×32 视窗，这里映射到画布中央 70% 区域。
-    def m(x, y):
-        return (W * (0.15 + 0.7 * x / 32), W * (0.15 + 0.7 * y / 32))
-    head = [m(5, 4), m(11, 10), m(21, 10), m(27, 4), m(27, 18)]
-    # 下半部分用椭圆近似 favicon 的圆弧底
-    d.polygon(head + [m(5, 18)], fill=WHITE)
-    d.ellipse([*m(5, 7), *m(27, 29)], fill=WHITE)
-    d.ellipse(box(0.15 + 0.7 * 12 / 32, 0.15 + 0.7 * 17 / 32, 0.7 * 4 / 32, 0.7 * 4 / 32), fill=ORANGE)
-    d.ellipse(box(0.15 + 0.7 * 20 / 32, 0.15 + 0.7 * 17 / 32, 0.7 * 4 / 32, 0.7 * 4 / 32), fill=ORANGE)
-    d.line([m(14, 22.5), m(18, 22.5)], fill=ORANGE, width=int(W * 0.7 * 1.6 / 32))
+    """系统：白色猫头——粉色内耳、高光大眼、ω 嘴与胡须。"""
+    im, _ = canvas(ORANGE)
+    # 头部：椭圆脸 + 两只耳朵，整体磨圆
+    head = Image.new("L", (W, W), 0)
+    dh = ImageDraw.Draw(head)
+    dh.ellipse(box(0.5, 0.56, 0.62, 0.52), fill=255)
+    dh.polygon([p(0.21, 0.54), p(0.22, 0.16), p(0.40, 0.34)], fill=255)
+    dh.polygon([p(0.79, 0.54), p(0.78, 0.16), p(0.60, 0.34)], fill=255)
+    fill_mask(im, soft(head, 0.018), WHITE)
+    # 内耳
+    inner = Image.new("L", (W, W), 0)
+    di = ImageDraw.Draw(inner)
+    di.polygon([p(0.255, 0.43), p(0.25, 0.235), p(0.38, 0.35)], fill=255)
+    di.polygon([p(0.745, 0.43), p(0.75, 0.235), p(0.62, 0.35)], fill=255)
+    fill_mask(im, soft(inner, 0.012), PINK)
+    d = ImageDraw.Draw(im)
+    # 眼睛 + 高光
+    for x in (0.39, 0.61):
+        d.ellipse(box(x, 0.55, 0.095, 0.11), fill=EYE)
+        d.ellipse(box(x + 0.018, 0.53, 0.032, 0.032), fill=WHITE)
+    # 鼻子与 ω 嘴
+    cy, lw = 0.635, int(W * 0.013)
+    d.polygon([p(0.47, cy - 0.015), p(0.53, cy - 0.015), p(0.5, cy + 0.02)], fill=ORANGE)
+    d.arc(box(0.465, cy + 0.035, 0.07, 0.06), 20, 160, fill=ORANGE, width=lw)
+    d.arc(box(0.535, cy + 0.035, 0.07, 0.06), 20, 160, fill=ORANGE, width=lw)
+    d.line([p(0.5, cy + 0.02), p(0.5, cy + 0.06)], fill=ORANGE, width=lw)
+    # 胡须
+    for side in (-1, 1):
+        for dy, slope in ((-0.02, -0.03), (0.025, 0.02)):
+            y = 0.655 + dy
+            d.line([p(0.5 + side * 0.17, y), p(0.5 + side * 0.30, y + slope)], fill=WHISKER, width=int(W * 0.014))
     save(im, "system")
 
 
