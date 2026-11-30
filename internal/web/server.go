@@ -302,7 +302,7 @@ func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
 	if subtle.ConstantTimeCompare([]byte(token), []byte(s.setupToken)) != 1 {
 		s.limiter.fail(ip)
 		w.WriteHeader(http.StatusForbidden)
-		s.render(w, "auth", map[string]any{"Setup": true, "Username": user, "Error": "初始化令牌错误，请查看容器日志（docker logs vpsmeow）中的 setup_token"})
+		s.render(w, "auth", map[string]any{"Setup": true, "Username": user, "Error": "初始化令牌错误，请查看容器启动日志里的 setup_token"})
 		return
 	}
 	s.limiter.success(ip)

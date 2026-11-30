@@ -212,6 +212,7 @@
         <div class="field">
           <label for="a-token">初始化令牌</label>
           <input type="text" id="a-token" name="token" autocomplete="off" required value="{{.Token}}" spellcheck="false" class="font-mono">
+          <p>令牌在容器启动时打印到日志里，查看容器启动日志即可找到。</p>
         </div>
         {{end}}
         <div class="field"><label for="a-user">用户名</label><input type="text" id="a-user" name="username" autocomplete="username" required value="{{.Username}}" autofocus></div>
