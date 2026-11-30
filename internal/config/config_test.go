@@ -7,7 +7,7 @@ func TestParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Feeds) != len(FeedIDs) || len(c.ItemRules) != 3 || len(c.StockRules) != 0 || !c.Stock.NotifyNewMerchants {
+	if len(c.Feeds) != len(FeedIDs) || len(c.ItemRules) != 0 || len(c.StockRules) != 0 || !c.Stock.NotifyNewMerchants {
 		t.Fatalf("默认配置不完整: %+v", c)
 	}
 	// 保存的值覆盖默认值；缺失的来源与字段沿用默认；空规则列表不被默认值复活；空提示词恢复默认。
@@ -51,6 +51,11 @@ func TestValidate(t *testing.T) {
 	}
 	for name, mutate := range cases {
 		c := Defaults()
+		// 默认配置不再预置文章规则，校验用例自己声明一条合法规则供各处 mutate 使用。
+		c.ItemRules = []ItemRule{
+			{ID: "r1", Name: "r1", Enabled: true, Sources: []string{NodeSeek}, Push: true, Match: Rules{Scope: "all", Keywords: []string{"补货"}}},
+			{ID: "r2", Name: "r2", Enabled: true, Sources: []string{MeowBlog}, PassAll: true, Match: Rules{Scope: "all"}},
+		}
 		mutate(c)
 		if c.Validate() == nil {
 			t.Errorf("%s 应报错", name)
@@ -82,12 +87,14 @@ func TestEventMerchants(t *testing.T) {
 
 func TestClone(t *testing.T) {
 	c := Defaults()
+	c.ItemRules = []ItemRule{{ID: "r1", Name: "r1", Enabled: true, Sources: []string{NodeSeek}, Push: true,
+		Match: Rules{Scope: "all", Keywords: []string{"补货", "促销"}}}}
 	d := c.Clone()
 	d.ItemRules[0].Match.Keywords = append(d.ItemRules[0].Match.Keywords, "x")
 	f := d.Feeds[NodeSeek]
 	f.IntervalSec = 99
 	d.Feeds[NodeSeek] = f
-	if c.Feeds[NodeSeek].IntervalSec == 99 || len(c.ItemRules[0].Match.Keywords) != 7 {
+	if c.Feeds[NodeSeek].IntervalSec == 99 || len(c.ItemRules[0].Match.Keywords) != 2 {
 		t.Error("Clone 应为深拷贝")
 	}
 }

@@ -252,17 +252,6 @@ func (c *Config) StockRule(id string) (int, bool) {
 	return i, i >= 0
 }
 
-// defaultItemRules 为新安装的默认文章规则。
-func defaultItemRules() []ItemRule {
-	return []ItemRule{
-		{ID: "ns-default", Name: "NodeSeek 补货与优惠", Enabled: true, Sources: []string{NodeSeek}, Push: true,
-			Match: Rules{Scope: "all", Keywords: []string{"补货", "库存", "上新", "新品", "黑五", "促销", "优惠"}}},
-		{ID: "mb-default", Name: "MeowVPS 全部文章", Enabled: true, Sources: []string{MeowBlog}, Push: true, PassAll: true, Match: Rules{Scope: "all"}},
-		// 国外VPS测评广告较多，默认不单条推送，只用于历史与简报。
-		{ID: "gw-default", Name: "国外VPS测评 全部文章（不推送）", Enabled: true, Sources: []string{GWVPS}, PassAll: true, Match: Rules{Scope: "all"}},
-	}
-}
-
 func Defaults() *Config {
 	return &Config{
 		Meow: Meow{NotifyErrors: true, NotifyStartup: true, HealthHours: 24},
@@ -274,9 +263,10 @@ func Defaults() *Config {
 			MeowBlog: {Enabled: true, IntervalSec: 600},
 			GWVPS:    {Enabled: true, IntervalSec: 900},
 		},
-		Stock:        Stock{Enabled: true, NotifyNewMerchants: true, KeepDays: 7},
+		Stock: Stock{Enabled: true, NotifyNewMerchants: true, KeepDays: 7},
+		// 文章与补货规则都不预置：命中什么完全由用户自己建的规则决定，空列表时页面给出新建引导。
 		ItemKeepDays: 30,
-		ItemRules:    defaultItemRules(),
+		ItemRules:    []ItemRule{},
 		StockRules:   []StockRule{},
 	}
 }

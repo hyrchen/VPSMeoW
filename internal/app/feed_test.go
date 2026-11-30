@@ -18,8 +18,22 @@ func testFeed(items *[]source.Item) *source.Feed {
 	}}
 }
 
+// withNodeSeekRule 建一条 NodeSeek 文章规则。默认配置不再预置规则，需要命中的用例自己声明。
+func withNodeSeekRule(t *testing.T, a *App, push bool) {
+	t.Helper()
+	cfg := a.Config().Clone()
+	cfg.ItemRules = []config.ItemRule{{
+		ID: "t-nodeseek", Name: "NodeSeek 补货与优惠", Enabled: true, Sources: []string{config.NodeSeek}, Push: push,
+		Match: config.Rules{Scope: "all", Keywords: []string{"补货"}},
+	}}
+	if err := a.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPollFeedBaselineThenPush(t *testing.T) {
 	a, m := newTestApp(t)
+	withNodeSeekRule(t, a, true)
 	ctx := context.Background()
 	now := time.Now()
 	items := []source.Item{{GUID: "1", Title: "旧帖 补货", Link: "l1", Published: now.Add(-time.Minute)}}
@@ -66,10 +80,8 @@ func TestPollFeedBaselineThenPush(t *testing.T) {
 
 func TestPollFeedPushOff(t *testing.T) {
 	a, m := newTestApp(t)
+	withNodeSeekRule(t, a, false) // 命中但不单条推送
 	ctx := context.Background()
-	cfg := a.Config().Clone()
-	cfg.ItemRules[0].Push = false // NodeSeek 默认规则改为不单条推送
-	a.SaveConfig(ctx, cfg)
 	items := []source.Item{}
 	f := testFeed(&items)
 	a.PollFeed(ctx, f)
@@ -88,6 +100,7 @@ func TestPollFeedPushOff(t *testing.T) {
 
 func TestPollFeedRetryPending(t *testing.T) {
 	a, m := newTestApp(t)
+	withNodeSeekRule(t, a, true)
 	ctx := context.Background()
 	items := []source.Item{}
 	f := testFeed(&items)

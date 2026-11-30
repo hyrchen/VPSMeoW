@@ -86,6 +86,9 @@ func TestPagesRender(t *testing.T) {
 	s.App.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 2, Type: "soldout", TS: now, ProductID: "dmit:2", Merchant: "dmit", MerchantName: "DMIT", Name: "HKG.Lite", Matched: true, MatchReason: "DMIT 整家（售罄不推送）", PushStatus: store.PushNone})
 	s.App.UpdateConfig(ctx, func(c *config.Config) error {
 		c.StockRules = []config.StockRule{{ID: "s1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}}, {ID: "s2", Name: "老套餐", Enabled: false, Products: []string{"gone:9"}}}
+		// 默认配置不预置文章规则，这里建一条用于渲染列表与规则表单。
+		c.ItemRules = []config.ItemRule{{ID: "ir1", Name: "NodeSeek 补货与优惠", Enabled: true, Sources: []string{config.NodeSeek}, Push: true,
+			Match: config.Rules{Scope: "all", Keywords: []string{"补货"}}}}
 		return nil
 	})
 
@@ -128,11 +131,11 @@ func TestPagesRender(t *testing.T) {
 		t.Error("简报设置页应包含 AI 接口与生成设置")
 	}
 	if r := get("/items"); !strings.Contains(r, "NodeSeek 补货与优惠") || !strings.Contains(r, "来源设置") {
-		t.Error("文章规则页应列出默认规则和来源设置")
+		t.Error("文章规则页应列出已建规则和来源设置")
 	}
 	get("/items/history")
 	get("/items/rules/new")
-	get("/items/rules/ns-default")
+	get("/items/rules/ir1")
 	if r := get("/stock"); !strings.Contains(r, "DMIT 整家") || !strings.Contains(r, "补货设置") || strings.Contains(r, "mcard") {
 		t.Error("补货规则页应列出规则与补货设置，不再有商家卡片墙")
 	}
