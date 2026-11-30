@@ -2,7 +2,7 @@
 
 {{define "stock-rules"}}{{template "head" .}}
 {{$cfg := .Cfg}}
-{{with .Data}}{{$names := .MerchantNames}}
+{{with .Data}}
 <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
   <div class="space-y-1">
     <h1 class="text-2xl font-semibold tracking-tight">补货</h1>
@@ -22,7 +22,6 @@
     {{template "rule-toggle" (dict "Kind" "stock" "ID" .ID "On" .Enabled)}}
     <section class="min-w-0">
       <h3><a class="hover:underline" href="/stock/rules/{{.ID}}">{{.Name}}</a></h3>
-      <p class="truncate">{{range $j, $m := .Merchants}}{{if $j}}、{{end}}{{or (index $names $m) $m}} 整家{{end}}{{if and .Merchants .Products}}；{{end}}{{if .Products}}{{len .Products}} 款套餐{{end}}</p>
     </section>
     <aside class="gap-2">
       {{if .PushSoldout}}<span class="badge" data-variant="outline">售罄也推送</span>{{end}}

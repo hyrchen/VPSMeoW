@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -77,9 +79,62 @@ func (a *App) RefreshCatalog(ctx context.Context) error {
 	if err := a.Store.Set(ctx, catalogKey, string(data)); err != nil {
 		return err
 	}
+	prev := a.CatalogSnapshot()
 	a.catalog.set(cat)
 	a.Log("info", "stock", fmt.Sprintf("目录已刷新：%d 个商家、%d 个产品", len(merchants), len(products)))
+	a.notifyNewProducts(ctx, prev, cat)
 	return nil
+}
+
+// newProducts 返回 next 里新出现、且属于 merchants 的套餐，按商家分组（保持目录顺序）。
+// prev 为空（首次获取目录）时不算新增，避免把全部套餐当作新上架。
+func newProducts(prev, next *Catalog, merchants []string) map[string][]source.Product {
+	if prev == nil || len(merchants) == 0 {
+		return nil
+	}
+	old := make(map[string]bool, len(prev.Products))
+	for _, p := range prev.Products {
+		old[p.ID] = true
+	}
+	out := map[string][]source.Product{}
+	for _, p := range next.Products {
+		if !old[p.ID] && slices.Contains(merchants, p.Merchant) {
+			out[p.Merchant] = append(out[p.Merchant], p)
+		}
+	}
+	return out
+}
+
+// notifyNewProducts 对启用的整家补货规则覆盖的商家，推送目录刷新时新出现的套餐（每个商家一条）。
+// 新套餐若之后发生补货，仍按补货事件正常推送；这里只补上“直接上架、没有补货事件”的情况。
+func (a *App) notifyNewProducts(ctx context.Context, prev, next *Catalog) {
+	cfg := a.Config()
+	if !cfg.Stock.Enabled || cfg.Meow.Nickname == "" {
+		return
+	}
+	var merchants []string
+	for _, r := range cfg.StockRules {
+		if r.Enabled {
+			merchants = append(merchants, r.Merchants...)
+		}
+	}
+	added := newProducts(prev, next, merchants)
+	names := map[string]string{}
+	for _, m := range next.Merchants {
+		names[m.ID] = m.Name
+	}
+	for _, mid := range slices.Sorted(maps.Keys(added)) {
+		name := names[mid]
+		if name == "" {
+			name = mid
+		}
+		msg := FormatNewProducts(name, added[mid], cfg.Meow.ShowLink)
+		if err := a.Meow.Send(ctx, cfg.Meow.Nickname, msg); err != nil {
+			a.Log("error", "stock", "新上架推送失败 "+msg.Title+"，"+err.Error())
+			continue
+		}
+		a.Log("info", "stock", "推送成功 "+msg.Title)
+	}
 }
 
 // runCatalog 按固定周期预取目录；有缓存且未过期时启动后不立即请求。

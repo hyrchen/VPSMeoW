@@ -437,6 +437,42 @@ func FormatStockGroup(recs []*store.StockEvent, showLink bool) notify.Message {
 	return notify.Message{Category: notify.CatStock, Title: title, Body: strings.Join(lines, "\n"), URL: first.URL, ImgURL: img}
 }
 
+// FormatNewProducts 生成整家规则覆盖的商家新上架套餐的推送，最多列出 mergeShown 个。
+// 标题“🆕 商家 新上架 N 个套餐”（单个时为“🆕 商家 新上架｜套餐”），每行“套餐 · 配置 · 价格 · 有货/售罄”。
+func FormatNewProducts(merchant string, products []source.Product, showLink bool) notify.Message {
+	title := fmt.Sprintf("🆕 %s 新上架 %d 个套餐", merchant, len(products))
+	if len(products) == 1 {
+		title = fmt.Sprintf("🆕 %s 新上架｜%s", merchant, products[0].Name)
+	}
+	var lines []string
+	for i, p := range products {
+		if i == mergeShown {
+			lines = append(lines, fmt.Sprintf("……另有 %d 个", len(products)-mergeShown))
+			break
+		}
+		state := "暂无货"
+		if p.InStock {
+			state = "有货"
+		}
+		line := joinNonEmpty(" · ", p.SpecText, p.PriceText(), state)
+		if len(products) > 1 {
+			line = joinNonEmpty(" · ", p.Name, line)
+		}
+		if showLink && p.URL != "" {
+			line += "\n" + p.URL
+		}
+		lines = append(lines, line)
+	}
+	img := notify.IconSoldout
+	for _, p := range products {
+		if p.InStock {
+			img = notify.IconRestock
+			break
+		}
+	}
+	return notify.Message{Category: notify.CatStock, Title: title, Body: strings.Join(lines, "\n"), URL: products[0].URL, ImgURL: img}
+}
+
 func humanDuration(d time.Duration) string {
 	switch {
 	case d < time.Minute:

@@ -234,15 +234,8 @@ func (s *Server) itemRuleSave(w http.ResponseWriter, r *http.Request) {
 // 页面数据全部来自本地：目录每 30 分钟预取一次并缓存，历史来自本地事件库，打开页面不请求 StockPing。
 
 func (s *Server) stockRulesPage(w http.ResponseWriter, r *http.Request) {
-	cat := s.App.CatalogSnapshot()
-	names := map[string]string{}
-	if cat != nil {
-		for _, m := range cat.Merchants {
-			names[m.ID] = m.Name
-		}
-	}
-	data := map[string]any{"MerchantNames": names, "Listening": s.App.Config().EventMerchants()}
-	if cat != nil {
+	data := map[string]any{"Listening": s.App.Config().EventMerchants()}
+	if cat := s.App.CatalogSnapshot(); cat != nil {
 		data["FetchedAt"] = cat.FetchedAt
 	}
 	s.renderPage(w, r, "stock-rules", page{Title: "补货规则", Active: "stock", Tab: "rules", Data: data})

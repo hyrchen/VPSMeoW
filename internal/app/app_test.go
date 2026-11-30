@@ -414,3 +414,56 @@ func TestRecordResultAlertsAfterSustainedFailure(t *testing.T) {
 		t.Fatalf("次数不足不应告警: %v", m.sent())
 	}
 }
+
+// 目录刷新：整家规则覆盖的商家新出现的套餐推送“新上架”，首次获取目录、只选单款或规则停用的商家不推送。
+func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
+	a, m := newTestApp(t)
+	ctx := context.Background()
+	cfg := a.Config().Clone()
+	cfg.StockRules = []config.StockRule{
+		{ID: "r1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}},
+		{ID: "r2", Name: "BWH 1 款", Enabled: true, Products: []string{"bwh:1"}},
+		{ID: "r3", Name: "停用", Enabled: false, Merchants: []string{"vmiss"}},
+	}
+	a.SaveConfig(ctx, cfg)
+
+	products := []source.Product{{ID: "dmit:1", Merchant: "dmit", Name: "LAX"}, {ID: "bwh:1", Merchant: "bwh", Name: "THE PLAN"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/merchants") {
+			json.NewEncoder(w).Encode(map[string]any{"merchants": []source.Merchant{{ID: "dmit", Name: "DMIT"}, {ID: "bwh", Name: "BWH"}, {ID: "vmiss", Name: "VMISS"}}})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"products": products})
+	}))
+	t.Cleanup(srv.Close)
+	a.StockPing.Base = srv.URL
+
+	if err := a.RefreshCatalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.sent(); len(got) != 0 {
+		t.Fatalf("首次获取目录不应推送新上架: %v", got)
+	}
+	products = append(products,
+		source.Product{ID: "dmit:2", Merchant: "dmit", Name: "HKG", InStock: true, SpecText: "1C1G"},
+		source.Product{ID: "dmit:3", Merchant: "dmit", Name: "TYO"},
+		source.Product{ID: "bwh:2", Merchant: "bwh", Name: "NEW"},
+		source.Product{ID: "vmiss:9", Merchant: "vmiss", Name: "X"},
+	)
+	if err := a.RefreshCatalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.sent(); len(got) != 1 || got[0] != "🆕 DMIT 新上架 2 个套餐" {
+		t.Fatalf("新上架推送 = %v", got)
+	}
+	if err := a.RefreshCatalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.sent()) != 1 {
+		t.Error("没有新套餐时不应再推送")
+	}
+	msg := FormatNewProducts("DMIT", products[2:3], false)
+	if msg.Title != "🆕 DMIT 新上架｜HKG" || !strings.Contains(msg.Body, "有货") {
+		t.Errorf("单个新上架格式 = %+v", msg)
+	}
+}
