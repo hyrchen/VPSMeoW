@@ -130,6 +130,10 @@ func TestPagesRender(t *testing.T) {
 	if d := get("/digests/settings"); !strings.Contains(d, "API Key") || !strings.Contains(d, "提示词") {
 		t.Error("简报设置页应包含 AI 接口与生成设置")
 	}
+	// 提示词下方要能看见按订阅规则自动追加的侧重。
+	if d := get("/digests/settings"); !strings.Contains(d, "生成时会追加的「用户关注侧重」") || !strings.Contains(d, "[重点] NodeSeek 补货与优惠") {
+		t.Errorf("简报设置页应预览关注侧重: %.300s", d)
+	}
 	if r := get("/items"); !strings.Contains(r, "NodeSeek 补货与优惠") || !strings.Contains(r, "来源设置") {
 		t.Error("文章规则页应列出已建规则和来源设置")
 	}

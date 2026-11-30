@@ -103,7 +103,8 @@ func (s *Server) deleted(w http.ResponseWriter, n int) {
 	s.flash(w, true, fmt.Sprintf("已删除 %d 条", n))
 }
 func (s *Server) digestSettingsPage(w http.ResponseWriter, r *http.Request) {
-	s.renderPage(w, r, "digest-settings", page{Title: "简报设置", Active: "digests", Tab: "settings", Data: map[string]any{"NextDigest": s.App.NextDigest()}})
+	s.renderPage(w, r, "digest-settings", page{Title: "简报设置", Active: "digests", Tab: "settings",
+		Data: map[string]any{"NextDigest": s.App.NextDigest(), "Focus": s.App.RuleFocus()}})
 }
 
 // digestOptions 从请求里读取素材选取方式：mode=schedule 为定时简报，否则为手动生成。

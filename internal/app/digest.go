@@ -380,6 +380,11 @@ func (a *App) pushDigest(ctx context.Context, d *store.Digest) {
 	d.PushStatus, d.PushError = status, msg
 }
 
+// RuleFocus 返回按当前订阅规则整理的"用户关注侧重"，供设置页预览；没有启用的规则时返回空串。
+func (a *App) RuleFocus() string {
+	return ruleFocus(a.Config())
+}
+
 // promptWithFocus 在用户提示词后面附上按订阅规则整理出来的"用户关注侧重"。
 // 用户改过的提示词也照样生效：这段说明自带口径，不依赖默认提示词的写法。
 func promptWithFocus(cfg *config.Config) string {
