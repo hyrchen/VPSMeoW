@@ -106,7 +106,6 @@
         {{template "switch-field" (dict "Name" "show_link" "Label" "正文附带可复制链接" "On" .Cfg.Meow.ShowLink)}}
         {{template "switch-field" (dict "Name" "notify_errors" "Label" "来源连续失败时推送告警与恢复通知" "On" .Cfg.Meow.NotifyErrors)}}
         {{template "switch-field" (dict "Name" "notify_startup" "Label" "启动时推送状态" "On" .Cfg.Meow.NotifyStartup)}}
-        {{template "switch-field" (dict "Name" "notify_new_merchants" "Label" "有新商家时推送" "Desc" "StockPing 新收录商家时推送一条，不需要补货规则。" "On" .Cfg.Meow.NotifyNewMerchants)}}
         <div class="field">
           <label for="f-health">自检间隔（小时）</label>
           <input type="number" id="f-health" name="health_hours" min="0" max="168" value="{{.Cfg.Meow.HealthHours}}">
@@ -144,11 +143,11 @@
 </dialog>
 {{end}}
 
-{{/* 开关字段：左侧说明，右侧开关。参数：Name Label On [Desc]。 */}}
+{{/* 开关字段：左侧说明，右侧开关。参数：Name Label On [Desc] [Default：传入时参与“恢复默认”]。 */}}
 {{define "switch-field"}}
 <label class="flex items-center justify-between gap-4 text-sm">
   <span class="grid gap-0.5"><span class="font-medium">{{.Label}}</span>{{with .Desc}}<span class="text-muted-foreground">{{.}}</span>{{end}}</span>
-  <input type="checkbox" role="switch" class="input" name="{{.Name}}" {{if .On}}checked{{end}}>
+  <input type="checkbox" role="switch" class="input" name="{{.Name}}" {{if .On}}checked{{end}}{{if ne (printf "%v" .Default) "<nil>"}} data-default="{{if .Default}}on{{end}}"{{end}}>
 </label>
 {{end}}
 

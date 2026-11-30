@@ -44,8 +44,6 @@ type Meow struct {
 	NotifyStartup bool `json:"notify_startup"`
 	// HealthHours：定期自检推送间隔（小时），0 为关闭。
 	HealthHours int `json:"health_hours"`
-	// NotifyNewMerchants：商家目录里出现新商家时推送（不依赖补货规则）。
-	NotifyNewMerchants bool `json:"notify_new_merchants"`
 }
 
 // AI 只用于定时汇总，不再逐篇甄别。
@@ -168,6 +166,8 @@ type Stock struct {
 	CooldownMin int `json:"cooldown_min"`
 	// StaleMin：断线恢复后，发生时间早于这段时间的事件只记录不推送。
 	StaleMin int `json:"stale_min"`
+	// NotifyNewMerchants：商家目录里出现新商家时推送（不依赖补货规则，关闭时只记入历史）。
+	NotifyNewMerchants bool `json:"notify_new_merchants"`
 }
 
 // MaxStockMin 为冷却与时效的上限（7 天，与库存事件保留期一致）。
@@ -239,7 +239,7 @@ func defaultItemRules() []ItemRule {
 
 func Defaults() *Config {
 	return &Config{
-		Meow:   Meow{NotifyErrors: true, NotifyStartup: true, HealthHours: 24, NotifyNewMerchants: true},
+		Meow:   Meow{NotifyErrors: true, NotifyStartup: true, HealthHours: 24},
 		AI:     AI{BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-chat", TimeoutSec: 60},
 		Digest: Digest{Times: []string{"09:00", "21:00"}, Prompt: DefaultDigestPrompt, Push: true, MaxItems: 120},
 		Feeds: map[string]Feed{
@@ -247,7 +247,7 @@ func Defaults() *Config {
 			MeowBlog: {Enabled: true, IntervalSec: 600},
 			GWVPS:    {Enabled: true, IntervalSec: 900},
 		},
-		Stock:      Stock{Enabled: true},
+		Stock:      Stock{Enabled: true, NotifyNewMerchants: true},
 		ItemRules:  defaultItemRules(),
 		StockRules: []StockRule{},
 	}
@@ -295,12 +295,16 @@ type legacy struct {
 		PassAll     bool  `json:"pass_all"`
 		Rules       Rules `json:"rules"`
 	} `json:"feeds"`
+	Meow struct {
+		NotifyNewMerchants *bool `json:"notify_new_merchants"` // v0.6.0 存在推送设置里
+	} `json:"meow"`
 	Stock struct {
-		Subscribed  *[]string `json:"subscribed"`
-		Watch       []string  `json:"watch"`
-		PushSoldout bool      `json:"push_soldout"`
-		Push        bool      `json:"push"`      // v0.1
-		Merchants   []string  `json:"merchants"` // v0.1
+		NotifyNewMerchants *bool     `json:"notify_new_merchants"`
+		Subscribed         *[]string `json:"subscribed"`
+		Watch              []string  `json:"watch"`
+		PushSoldout        bool      `json:"push_soldout"`
+		Push               bool      `json:"push"`      // v0.1
+		Merchants          []string  `json:"merchants"` // v0.1
 	} `json:"stock"`
 }
 
@@ -345,6 +349,9 @@ func migrateRules(data []byte, c *Config) error {
 				Sources: []string{id}, Push: push, PassAll: f.PassAll, Match: f.Rules})
 		}
 		c.ItemRules = rules
+	}
+	if old.Stock.NotifyNewMerchants == nil && old.Meow.NotifyNewMerchants != nil {
+		c.Stock.NotifyNewMerchants = *old.Meow.NotifyNewMerchants
 	}
 	if old.StockRules == nil {
 		subscribed := old.Stock.Merchants

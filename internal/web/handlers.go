@@ -641,7 +641,6 @@ func applySettings(cfg *config.Config, section string, r *http.Request) error {
 		cfg.Meow.ShowLink = checked(r, "show_link")
 		cfg.Meow.NotifyErrors = checked(r, "notify_errors")
 		cfg.Meow.NotifyStartup = checked(r, "notify_startup")
-		cfg.Meow.NotifyNewMerchants = checked(r, "notify_new_merchants")
 		cfg.Meow.HealthHours = pi("health_hours")
 	case "ai":
 		cfg.AI.Enabled = checked(r, "enabled")
@@ -681,6 +680,7 @@ func applySettings(cfg *config.Config, section string, r *http.Request) error {
 		}
 	case "stock":
 		cfg.Stock.Enabled = checked(r, "enabled")
+		cfg.Stock.NotifyNewMerchants = checked(r, "notify_new_merchants")
 		cfg.Stock.CooldownMin = pi("cooldown_min")
 		cfg.Stock.StaleMin = pi("stale_min")
 	case "feeds":

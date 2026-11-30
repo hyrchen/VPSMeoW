@@ -37,10 +37,11 @@
 {{end}}
 
 <details class="card group gap-0! py-0!">
-  <summary class="w-full cursor-pointer justify-between px-6 py-5 font-medium"><span>补货设置 <span class="ms-2 text-sm font-normal text-muted-foreground">总开关、冷却与时效</span></span><span class="transition-transform group-open:rotate-180">{{template "icon" "chevron-down"}}</span></summary>
+  <summary class="w-full cursor-pointer justify-between px-6 py-5 font-medium"><span>补货设置 <span class="ms-2 text-sm font-normal text-muted-foreground">总开关、新商家提醒、冷却与时效</span></span><span class="transition-transform group-open:rotate-180">{{template "icon" "chevron-down"}}</span></summary>
   <form class="form px-6 pb-6" hx-post="/settings/stock" hx-swap="none">
     <section class="grid gap-5 px-0!">
       {{template "switch-field" (dict "Name" "enabled" "Label" "启用补货监控" "On" $cfg.Stock.Enabled)}}
+      {{template "switch-field" (dict "Name" "notify_new_merchants" "Label" "有新商家时推送" "Desc" "StockPing 新收录商家时推送一条，不需要补货规则；关闭时只记入历史。" "On" $cfg.Stock.NotifyNewMerchants "Default" (defaults).Stock.NotifyNewMerchants)}}
       <div class="grid gap-5 sm:grid-cols-2">
         <div class="field"><label for="st-cd">冷却（分钟）</label><input type="number" id="st-cd" name="cooldown_min" min="0" max="10080" value="{{$cfg.Stock.CooldownMin}}" data-default="{{(defaults).Stock.CooldownMin}}"><p>同一套餐推送补货后，这段时间内不再推送。0 为关闭（默认）。</p></div>
         <div class="field"><label for="st-stale">时效（分钟）</label><input type="number" id="st-stale" name="stale_min" min="0" max="10080" value="{{$cfg.Stock.StaleMin}}" data-default="{{(defaults).Stock.StaleMin}}"><p>断线恢复后，超过时效的事件只记录不推送。0 为关闭（默认），补发全部。</p></div>

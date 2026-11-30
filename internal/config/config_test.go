@@ -192,10 +192,25 @@ func TestMigratePushNew(t *testing.T) {
 	if !c.StockRules[0].PushNew || c.StockRules[1].PushNew || c.StockRules[2].PushNew {
 		t.Errorf("push_new 迁移 = %v %v %v", c.StockRules[0].PushNew, c.StockRules[1].PushNew, c.StockRules[2].PushNew)
 	}
-	if !Defaults().Meow.NotifyNewMerchants {
+	if !Defaults().Stock.NotifyNewMerchants {
 		t.Error("有新商家时推送默认应开启")
 	}
 	if got := (StockRule{Merchants: []string{"dmit"}, Products: []string{"bwh:1", "dmit:2", "bwh:3"}}).MerchantIDs(); len(got) != 2 {
 		t.Errorf("MerchantIDs = %v", got)
+	}
+}
+
+// v0.6.0 把“有新商家时推送”存在推送设置（meow）下，升级后迁移到补货设置。
+func TestMigrateNotifyNewMerchants(t *testing.T) {
+	c, err := Parse([]byte(`{"meow":{"notify_new_merchants":false},"stock_rules":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Stock.NotifyNewMerchants {
+		t.Error("旧位置的关闭状态应迁移过来")
+	}
+	c, _ = Parse([]byte(`{"meow":{"notify_new_merchants":false},"stock":{"enabled":true,"notify_new_merchants":true},"stock_rules":[]}`))
+	if !c.Stock.NotifyNewMerchants {
+		t.Error("新位置已有值时以新位置为准")
 	}
 }

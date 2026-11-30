@@ -110,7 +110,7 @@ func newProducts(prev, next *Catalog, merchants []string) map[string][]source.Pr
 // （每个商家合并一条，失败后按补货事件的规则重试）：
 //   - 新上架（type=new）：启用的补货规则涉及的商家（整家或其中几款）上架了新套餐，
 //     且其中有规则开启了“新上架也推送”。新套餐之后若补货，仍按补货事件正常推送。
-//   - 新商家（type=merchant）：目录里出现了之前没有的商家，按推送设置里的“有新商家时推送”。
+//   - 新商家（type=merchant）：目录里出现了之前没有的商家，按补货设置里的“有新商家时推送”。
 //
 // 首次获取目录（prev 为空）时不算新增。
 func (a *App) recordNewProducts(ctx context.Context, prev, next *Catalog) {
@@ -179,7 +179,7 @@ func (a *App) recordNewProducts(ctx context.Context, prev, next *Catalog) {
 		}
 	}
 
-	// 新商家：不依赖补货规则，按推送设置的总开关决定是否推送；关闭时照样记录。
+	// 新商家：不依赖补货规则，按补货设置里的“有新商家时推送”决定是否推送；关闭时照样记录。
 	for _, m := range newMerchants(prev, next) {
 		count, inStock := 0, 0
 		for _, p := range next.Products {
@@ -194,7 +194,7 @@ func (a *App) recordNewProducts(ctx context.Context, prev, next *Catalog) {
 			Type: "merchant", ProductID: "merchant:" + m.ID, Merchant: m.ID, MerchantName: nameOf(m.ID, m.Name),
 			Name: nameOf(m.ID, m.Name), SpecText: fmt.Sprintf("%d 款套餐，%d 款有货", count, inStock),
 			InStock: inStock > 0, MatchReason: "新商家",
-		}, cfg.Meow.NotifyNewMerchants)
+		}, cfg.Stock.NotifyNewMerchants)
 		a.Log("info", "stock", "发现新商家："+nameOf(m.ID, m.Name))
 	}
 	a.pushStockBatch(ctx, toPush)

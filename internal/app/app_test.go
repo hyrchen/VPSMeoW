@@ -524,7 +524,7 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 		t.Fatalf("新商家历史 = %+v", nm)
 	}
 	cfg = a.Config().Clone()
-	cfg.Meow.NotifyNewMerchants = false
+	cfg.Stock.NotifyNewMerchants = false
 	a.SaveConfig(ctx, cfg)
 	merchants = append(merchants, source.Merchant{ID: "quiet", Name: "Quiet"})
 	if err := a.RefreshCatalog(ctx); err != nil {
