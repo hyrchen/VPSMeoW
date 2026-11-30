@@ -131,6 +131,49 @@ func Conditions(reason string) string {
 	return strings.Join(out, " | ")
 }
 
+// Explain 把存储的命中原因转成页面上的“命中：”文字。按规则分段：
+// 有命中条件的规则只显示条件（条件本来就属于该规则，不再重复规则名），
+// 全部接收的规则没有条件可列，显示“规则名（全部接收）”；相同的条件只出现一次。
+// "规则:NodeSeek 规则 | 关键词:红包" → "红包（关键词）"；"规则:MeowVPS 全部文章" → "MeowVPS 全部文章（全部接收）"。
+// 旧版记录（没有规则名）按 Describe 处理。
+func Explain(reason string) string {
+	if !strings.HasPrefix(reason, "规则:") {
+		return Describe(reason)
+	}
+	var out []string
+	add := func(s string) {
+		if s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	var rule string
+	var conds []string
+	flush := func() {
+		if rule == "" {
+			return
+		}
+		if len(conds) == 0 {
+			add(rule + "（全部接收）")
+		}
+		for _, c := range conds {
+			add(Describe(c))
+		}
+		rule, conds = "", nil
+	}
+	for _, p := range strings.Split(reason, " | ") {
+		if name, ok := strings.CutPrefix(p, "规则:"); ok {
+			flush()
+			rule = name
+			continue
+		}
+		if p != "" && p != "全部接收" {
+			conds = append(conds, p)
+		}
+	}
+	flush()
+	return strings.Join(out, "；")
+}
+
 // Describe 把存储的命中原因转成易读的文字，供页面和推送共用：
 // "规则:默认 | 关键词:补货,库存 | 组合词:家+人" → "默认（规则）；补货、库存（关键词）；家+人（组合词）"。
 // 存储格式保持不变，旧记录无需迁移；没有“类型:值”结构的原因（如“版块过滤”）原样返回。

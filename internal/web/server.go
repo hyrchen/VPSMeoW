@@ -478,7 +478,7 @@ var funcs = template.FuncMap{
 		return t.In(app.CST).Format("2006-01-02") == time.Now().In(app.CST).Format("2006-01-02")
 	},
 	// why 把命中原因转成“家+人（组合词）”这种读法。
-	"why":   filter.Describe,
+	"why":   filter.Explain,
 	"asset": func(name string) string { return "/static/" + name + "?v=" + assetVersion },
 	// dur 把有货持续秒数格式化为“38 分”“2 小时 5 分”这类短文本。
 	"dur": func(p *int64) string {
