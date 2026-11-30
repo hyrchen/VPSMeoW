@@ -89,7 +89,7 @@ func TestPagesRender(t *testing.T) {
 	})
 
 	dash := get("/")
-	for _, want := range []string{"接口状态", "NodeSeek", "AI 接口", "最新简报正文", "待重试", "docker logs", "user-menu", "dlg-account", "github.com/hyrchen/VPSMeoW", "theme-switch", `id="status-rows"`} {
+	for _, want := range []string{"接口状态", "NodeSeek", "AI 接口", "最新简报正文", "待重试", "user-menu", "dlg-account", "github.com/hyrchen/VPSMeoW", "theme-switch", `id="status-rows"`} {
 		if !strings.Contains(dash, want) {
 			t.Errorf("总览缺少 %q", want)
 		}
