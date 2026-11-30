@@ -9,16 +9,22 @@
   // 一次，让它排在当前所有弹框之上；不支持 popover 的浏览器退回原来的普通定位。
   function raiseToaster(t) {
     if (!t.showPopover || !t.hasAttribute("popover")) return;
+    var open = t.matches(":popover-open");
+    // 已经在上层、且没有弹框压在上面时不用重复提到顶层（避免打断正在播放的进出场动画）。
+    if (open && !document.querySelector("dialog[open]")) return;
     try {
-      if (t.matches(":popover-open")) t.hidePopover();
+      if (open) t.hidePopover();
       t.showPopover();
     } catch (err) { /* popover 不可用时保持普通定位 */ }
   }
   function toast(category, title) {
     var t = document.getElementById("toaster");
-    if (!t || !t.toast) return;
+    var text = String(title == null ? "" : title).trim();
+    if (!t || !t.toast || !text) return;
     raiseToaster(t);
-    t.toast({ category: category, title: title, duration: category === "error" ? 6000 : 3000 });
+    // 长消息多留一会儿，短确认不打扰；错误本身留得更久。
+    var base = category === "error" ? 6000 : 3000;
+    t.toast({ category: category, title: text, duration: Math.min(12000, Math.max(base, text.length * 140)) });
   }
 
   document.addEventListener("htmx:afterRequest", function (e) {
@@ -176,7 +182,11 @@
     var opener = e.target.closest("[data-open]");
     if (!opener) return;
     var dlg = document.getElementById(opener.dataset.open);
-    if (dlg && dlg.showModal) dlg.showModal();
+    if (!dlg || !dlg.showModal) return;
+    dlg.showModal();
+    // 弹出新弹框会盖在已有提示之上，把还在显示的提示重新提到最上层。
+    var t = document.getElementById("toaster");
+    if (t && t.querySelector('.toast:not([aria-hidden="true"])')) raiseToaster(t);
   });
   // 点击遮罩关闭（按下与松开都在遮罩上才算，避免拖选文字时误关）。
   // 用事件委托：页面内的弹框（如“立即生成”）随站内导航替换，逐个绑定会失效。
