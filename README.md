@@ -38,7 +38,8 @@
 - 文章规则：覆盖 NodeSeek、MeowVPS 博客和国外VPS测评，支持关键词、组合词、正则、作者、版块与屏蔽词
 - AI 简报：按设定时间把命中的文章和补货事件交给 OpenAI 兼容接口，生成精简的选购建议
 - MeoW 推送：按来源分类推送，同一商家的批量补货自动合并，失败自动重试
-- 前端看板：总览、文章、补货、简报四个页面，新内容实时出现，支持深浅色和手机端
+- 前端看板：总览、文章、补货、简报四个页面，新内容通过 SSE 实时出现，手机、平板与桌面自适应
+- 主题切换：深浅色切换是液体揭示动画——新主题从切换按钮流出、落到底部积成波浪并涨满视口后才提交，液体经过哪里就切换到哪里；系统要求减少动态效果时直接切换
 - 自检告警：启动和定时推送各来源状态，来源持续失败时告警，恢复后通知
 
 ## ⚡ 快速开始
@@ -63,7 +64,9 @@ docker run -d --name vpsmeow -p 8080:8080 -v vpsmeow-data:/data --restart unless
 docker compose up -d
 ```
 
-打开 `http://服务器IP:8080`，首次访问需要创建管理员账号，并填写启动日志中的初始化令牌：
+#### 🔑 首次启动：用初始化令牌创建账号
+
+容器起来后打开 `http://服务器IP:8080`，会直接进入初始化页：填入初始化令牌、用户名和密码即可创建管理员账号并进入看板。令牌打印在容器启动日志里：
 
 ```bash
 docker logs vpsmeow 2>&1 | grep setup_token
@@ -72,6 +75,8 @@ docker logs vpsmeow 2>&1 | grep setup_token
 容器名按你启动时的 `--name` 或 compose 里的 `container_name`，本文与 `compose.yaml` 用的都是 `vpsmeow`；如果你自己改了名，把命令里的 `vpsmeow` 换成你的容器名。令牌每次启动重新生成，账号创建后不再需要。全部配置保存在 `/data/vpsmeow.db`，无需任何环境变量。
 
 ## 📖 使用说明
+
+新安装不预置任何规则，文章规则和补货规则都是空的：没有文章规则就什么都不会命中，没有补货规则就不会去轮询 StockPing 的事件接口（总览的接口状态会显示“未配置启用的补货规则”）。两块都从页面上的“新建规则”开始。
 
 ### 🔔 配置推送与 AI
 
@@ -90,7 +95,7 @@ docker logs vpsmeow 2>&1 | grep setup_token
 
 - 更新：执行 `docker pull ghcr.io/hyrchen/vpsmeow:latest`，删除旧容器后用同一命令重新创建，数据卷会保留。
 - 使用宿主机目录：把 `-v vpsmeow-data:/data` 换成 `-v /opt/vpsmeow:/data`；如需以非 root 运行，加 `--user 1000:1000` 并让该目录属于对应用户。
-- 忘记密码：执行下面的命令后重新访问页面即可初始化账号，其他数据保留。
+- 忘记密码：执行下面的命令后重新访问页面即可初始化账号，其他数据保留。重新初始化同样要取启动日志里的令牌，命令见上面的“首次启动”一节。
 
 ```bash
 docker stop vpsmeow
@@ -102,12 +107,13 @@ docker start vpsmeow
 
 ### 📚 数据来源
 
-- StockPing：商家与套餐目录每 30 分钟预取一次并缓存；事件接口只在有启用的补货规则时长轮询，且只请求相关商家。
+- StockPing：商家与套餐目录每 30 分钟预取一次并缓存；事件接口只在有启用的补货规则时长轮询，且只请求相关商家，一条规则都没有时完全不请求。
 - NodeSeek 与 MeowVPS 博客：通过 RSS 获取。
 - 国外VPS测评：通过 WordPress REST API 获取，默认只用于历史和简报，不单条推送。
 
 ### 🎯 规则语义
 
+- 默认规则：新安装不预置任何规则；已有规则以保存的内容为准，删空后不会再被默认值补回来。
 - 文章规则：关键词、组合词、正则、作者、版块之间是“或”关系；屏蔽词与“只看这些版块”只否决当前规则的命中。勾选“全部接收”时跳过正向条件。
 - 补货规则：任一启用规则覆盖到的套餐补货时推送；售罄仅在覆盖它的规则开启“售罄也推送”时推送。整家选中的商家会自动包含之后新增的套餐。
 - 新商家：StockPing 收录新商家时，按补货设置中的“有新商家时推送”决定是否通知。
@@ -152,7 +158,7 @@ VPSMeoW/
 │   ├── notify/        # MeoW 推送
 │   ├── source/        # RSS、WordPress 与 StockPing 客户端
 │   ├── store/         # SQLite 持久化
-│   └── web/           # 登录、页面模板、静态资源与样式源文件
+│   └── web/           # 登录、页面模板、静态资源（含主题切换脚本）与样式源文件
 ├── compose.yaml       # Docker Compose 部署配置
 └── Dockerfile         # 多架构镜像构建
 ```
@@ -180,8 +186,10 @@ tailwindcss -i internal/web/ui/app.css -o internal/web/static/app.css --minify
 ### 🐳 构建镜像
 
 ```bash
-docker build --build-arg VERSION=1.0.0 -t vpsmeow:local .
+docker build -t vpsmeow:local .
 ```
+
+`VERSION` 由 CD 按 Release 标签传入，本地构建默认是 `dev`；想让它显示具体版本就加 `--build-arg VERSION=x.y.z`。
 
 ## 🔐 安全报告
 
