@@ -58,6 +58,12 @@
   .nav-link { @apply shrink-0 rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-foreground; }
   .nav-link[aria-current='page'] { @apply bg-accent text-foreground; }
 
+  /* 用户菜单里的外观切换：三段式，当前选项为白底（深色模式为浅灰底）并带阴影 */
+  .theme-switch { @apply inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5; }
+  .theme-switch > button { @apply inline-flex size-7 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:text-foreground [&_svg]:size-4; }
+  .theme-switch > button[aria-pressed='true'] { @apply bg-background text-foreground shadow-sm dark:bg-input/60; }
+  .dropdown-menu [role='menu'] > a[role='menuitem'] { @apply flex cursor-default items-center; }
+
   /* 状态点 */
   .dot { @apply inline-block size-2 shrink-0 rounded-full bg-muted-foreground/40; }
   .dot[data-state='ok'] { @apply bg-success; }

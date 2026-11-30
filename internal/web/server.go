@@ -548,6 +548,13 @@ var funcs = template.FuncMap{
 	"inList": func(v string, list []string) bool { return slices.Contains(list, v) },
 	// defaults 返回出厂默认配置，供设置表单的“恢复默认”使用。
 	"defaults": func() *config.Config { return config.Defaults() },
+	// version 返回构建版本，本地构建显示 dev。
+	"version": func() string {
+		if app.Version == "dev" {
+			return "dev"
+		}
+		return "v" + app.Version
+	},
 	// tabs 构造子导航：tabs 地址1 名称1 是否当前1 地址2 ……
 	"tabs": func(kv ...any) [][]any {
 		var out [][]any

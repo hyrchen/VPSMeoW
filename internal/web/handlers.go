@@ -322,6 +322,13 @@ func (s *Server) stockRuleSave(w http.ResponseWriter, r *http.Request) {
 		Name: strings.TrimSpace(r.FormValue("name")), Enabled: checked(r, "enabled"), PushSoldout: checked(r, "push_soldout"),
 		Merchants: slices.Compact(merchants), Products: products,
 	}
+	// 名称留空，或仍是按旧选择自动生成的名称（用户没改过）时，按新的选择重新命名；自己起的名字保持不变。
+	if id != "new" {
+		cfg := s.App.Config()
+		if i, ok := cfg.StockRule(id); ok && rule.Name == s.defaultStockRuleName(cfg.StockRules[i]) {
+			rule.Name = ""
+		}
+	}
 	if rule.Name == "" {
 		rule.Name = s.defaultStockRuleName(rule)
 	}

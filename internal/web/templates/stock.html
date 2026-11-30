@@ -64,7 +64,7 @@
   <div class="card">
     <header><h2>基本信息</h2></header>
     <section class="grid gap-5 sm:grid-cols-[1fr_auto] sm:items-end">
-      <div class="field"><label for="s-name">名称</label><input type="text" id="s-name" name="name" value="{{$r.Name}}" placeholder="留空按所选内容自动命名"></div>
+      <div class="field"><label for="s-name">名称</label><input type="text" id="s-name" name="name" value="{{$r.Name}}" placeholder="留空按所选内容自动命名"><p>自动生成的名称会随所选内容更新；改成自己的名称后保持不变。</p></div>
       <div class="flex flex-wrap gap-6 sm:pb-2">
         <label class="flex items-center gap-2 text-sm font-medium"><input type="checkbox" role="switch" class="input" name="enabled" {{if $r.Enabled}}checked{{end}}>启用</label>
         <label class="flex items-center gap-2 text-sm font-medium"><input type="checkbox" role="switch" class="input" name="push_soldout" {{if $r.PushSoldout}}checked{{end}}>售罄也推送</label>

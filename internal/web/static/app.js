@@ -174,7 +174,7 @@
     var dark = t === "dark" || (t === "system" && media.matches);
     document.documentElement.classList.toggle("dark", dark);
     document.querySelectorAll("[data-theme-set]").forEach(function (el) {
-      el.setAttribute("aria-checked", el.dataset.themeSet === t ? "true" : "false");
+      el.setAttribute("aria-pressed", el.dataset.themeSet === t ? "true" : "false");
     });
   }
   document.addEventListener("click", function (e) {
@@ -185,6 +185,15 @@
   });
   media.addEventListener("change", applyTheme);
   applyTheme();
+
+  // ---- 用户菜单：Basecoat 打开时总会高亮第一项（方便键盘操作），鼠标点开时看起来像被选中，这里取消 ----
+  // 派发 mouseleave 让 Basecoat 自己把高亮复位，内部状态保持一致；键盘打开（detail 为 0）时保留高亮。
+  document.addEventListener("click", function (e) {
+    var trigger = e.target.closest("#user-menu-trigger");
+    if (!trigger || e.detail === 0 || trigger.getAttribute("aria-expanded") !== "true") return;
+    var menu = document.getElementById("user-menu-menu");
+    if (menu) menu.dispatchEvent(new MouseEvent("mouseleave"));
+  });
 
   // ---- 设置表单“恢复默认”：只在有字段偏离默认值时显示；点击后把带 data-default 的字段填回默认值（需再点保存） ----
   function isDefault(el) {

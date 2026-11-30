@@ -37,10 +37,17 @@
           <div role="menuitem" data-open="dlg-push">{{template "icon" "bell"}}推送设置</div>
           <div role="menuitem" data-open="dlg-account">{{template "icon" "key"}}修改账号密码</div>
           <hr role="separator">
-          <div role="heading">外观</div>
-          <div role="menuitemradio" data-theme-set="system">{{template "icon" "monitor"}}跟随系统</div>
-          <div role="menuitemradio" data-theme-set="light">{{template "icon" "sun"}}浅色</div>
-          <div role="menuitemradio" data-theme-set="dark">{{template "icon" "moon"}}深色</div>
+          {{/* 外观：三段式切换，当前选项高亮（由 app.js 按 localStorage 设置 aria-pressed）。不是菜单项，选择后菜单不关闭。 */}}
+          <div class="flex items-center justify-between gap-3 px-2 py-1.5">
+            <span class="text-sm">外观</span>
+            <div class="theme-switch" role="group" aria-label="外观">
+              <button type="button" data-theme-set="system" title="跟随系统" aria-label="跟随系统">{{template "icon" "monitor"}}</button>
+              <button type="button" data-theme-set="light" title="浅色" aria-label="浅色">{{template "icon" "sun"}}</button>
+              <button type="button" data-theme-set="dark" title="深色" aria-label="深色">{{template "icon" "moon"}}</button>
+            </div>
+          </div>
+          <hr role="separator">
+          <a role="menuitem" href="https://github.com/hyrchen/VPSMeoW" target="_blank" rel="noopener noreferrer">{{template "icon" "github"}}GitHub 仓库<span class="ms-auto text-xs text-muted-foreground tabular-nums">{{version}}</span></a>
           <hr role="separator">
           <div role="menuitem" hx-post="/logout" data-variant="destructive">{{template "icon" "log-out"}}退出登录</div>
         </div>

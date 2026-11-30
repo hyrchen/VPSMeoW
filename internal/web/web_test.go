@@ -89,7 +89,7 @@ func TestPagesRender(t *testing.T) {
 	})
 
 	dash := get("/")
-	for _, want := range []string{"接口状态", "NodeSeek", "AI 接口", "最新简报正文", "待重试", "docker logs", "user-menu", "dlg-account"} {
+	for _, want := range []string{"接口状态", "NodeSeek", "AI 接口", "最新简报正文", "待重试", "docker logs", "user-menu", "dlg-account", "github.com/hyrchen/VPSMeoW", "theme-switch"} {
 		if !strings.Contains(dash, want) {
 			t.Errorf("总览缺少 %q", want)
 		}
@@ -166,6 +166,17 @@ func TestStockRuleCRUD(t *testing.T) {
 	hx("/stock/rules/"+id, url.Values{"enabled": {"on"}, "products": {"dmit:1", "dmit:2"}})
 	if r := s.App.Config().StockRules[0]; r.Name != "DMIT 2 款" || len(r.Merchants) != 0 {
 		t.Errorf("编辑后 = %+v", r)
+	}
+	// 表单带回的仍是自动生成的旧名称：按新选择重新命名。
+	hx("/stock/rules/"+id, url.Values{"enabled": {"on"}, "name": {"DMIT 2 款"}, "merchants": {"dmit"}})
+	if r := s.App.Config().StockRules[0]; r.Name != "DMIT 整家" {
+		t.Errorf("自动名称应随选择更新，得到 %q", r.Name)
+	}
+	// 自己起的名称：改选择后保持不变。
+	hx("/stock/rules/"+id, url.Values{"enabled": {"on"}, "name": {"我的 DMIT"}, "merchants": {"dmit"}})
+	hx("/stock/rules/"+id, url.Values{"enabled": {"on"}, "name": {"我的 DMIT"}, "merchants": {"dmit", "bwh"}})
+	if r := s.App.Config().StockRules[0]; r.Name != "我的 DMIT" {
+		t.Errorf("自定义名称不应被覆盖，得到 %q", r.Name)
 	}
 	// 什么都不选：拒绝保存。
 	if w := hx("/stock/rules/"+id, url.Values{"name": {"空"}}); !strings.Contains(w.Body.String(), "至少要选") {
