@@ -121,7 +121,7 @@
       <div class="field"><label for="dg-times">生成时间</label><input type="text" id="dg-times" name="times" value="{{join .Digest.Times ", "}}" placeholder="09:00, 21:00" data-default="{{join (defaults).Digest.Times ", "}}"><p>北京时间，多个用逗号分隔。默认 {{join (defaults).Digest.Times "、"}}。</p></div>
       <div class="field"><label for="dg-keep">简报保存（天）</label><input type="number" id="dg-keep" name="keep_days" min="0" max="365" value="{{.Digest.KeepDays}}" data-default="{{(defaults).Digest.KeepDays}}"><p>超过这个天数的简报自动清理，0 为永久保存。默认 {{(defaults).Digest.KeepDays}} 天。</p></div>
     </div>
-    <div class="field"><label for="dg-prompt">提示词</label><textarea id="dg-prompt" name="prompt" rows="12" class="font-mono text-xs leading-relaxed" data-default="{{(defaults).Digest.Prompt}}">{{.Digest.Prompt}}</textarea><p>作为 system 提示词发送，素材作为用户消息附在后面。清空后保存会恢复默认提示词。</p></div>
+    <div class="field"><label for="dg-prompt">提示词</label><textarea id="dg-prompt" name="prompt" rows="12" class="font-mono text-xs leading-relaxed" data-default="{{(defaults).Digest.Prompt}}">{{.Digest.Prompt}}</textarea><p>作为 system 提示词发送，素材作为用户消息附在后面。清空后保存会恢复默认提示词。生成时还会按你当前的订阅规则追加一段「用户关注侧重」：开了单条推送的渠道要求展开写，只进简报的渠道做概览，改规则后下次生成自动生效。</p></div>
   </section>
   <footer class="gap-2 border-t"><button type="submit" class="btn">保存</button><button type="button" class="btn" data-variant="ghost" data-reset-defaults>{{template "icon" "refresh"}}恢复默认</button></footer>
 </form>

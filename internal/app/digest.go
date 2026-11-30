@@ -265,7 +265,7 @@ func (a *App) GenerateDigest(ctx context.Context, o DigestOptions) (*store.Diges
 		return nil, a.Store.Set(ctx, digestLastKey, end.Format(time.RFC3339))
 	}
 	actx, cancel := context.WithTimeout(ctx, time.Duration(cfg.AI.TimeoutSec)*time.Second+10*time.Second)
-	res, err := a.AI.Summarize(actx, cfg.AI, cfg.Digest.Prompt, mat.text)
+	res, err := a.AI.Summarize(actx, cfg.AI, promptWithFocus(cfg), mat.text)
 	cancel()
 	if err != nil {
 		return nil, err
@@ -378,6 +378,126 @@ func (a *App) pushDigest(ctx context.Context, d *store.Digest) {
 		a.Log("error", "digest", uerr.Error())
 	}
 	d.PushStatus, d.PushError = status, msg
+}
+
+// promptWithFocus 在用户提示词后面附上按订阅规则整理出来的"用户关注侧重"。
+// 用户改过的提示词也照样生效：这段说明自带口径，不依赖默认提示词的写法。
+func promptWithFocus(cfg *config.Config) string {
+	focus := ruleFocus(cfg)
+	if focus == "" {
+		return cfg.Digest.Prompt
+	}
+	return cfg.Digest.Prompt + "\n\n" + focus
+}
+
+// ruleFocus 把用户启用的订阅规则整理成侧重说明：勾了单条推送的是用户最在意的渠道，要展开写；
+// 只用于简报的做概览。返回空串表示没有可用规则，不追加这一段。
+func ruleFocus(cfg *config.Config) string {
+	var lines []string
+	for _, r := range cfg.ItemRules {
+		if !r.Enabled {
+			continue
+		}
+		weight := "概览"
+		if r.Push {
+			weight = "重点"
+		}
+		lines = append(lines, "- ["+weight+"] "+r.Name+"（来源 "+focusFeeds(r.Sources)+"；"+focusItemMatch(r)+"）")
+	}
+	for _, r := range cfg.StockRules {
+		if !r.Enabled {
+			continue
+		}
+		lines = append(lines, "- [补货] "+r.Name+"（"+focusStockScope(r)+"）")
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	head := "## 用户关注侧重\n" +
+		"下面是按用户自己设置的订阅规则整理出来的侧重，用来决定各部分的详略：\n" +
+		"- [重点] 的规则会逐条推送到手机，是用户最在意的渠道：命中的内容要展开写，说清是什么、有什么价值，不能只做一句话概括。\n" +
+		"- [概览] 的规则只进简报，简要概括即可。\n" +
+		"- [补货] 是用户盯着的机器，按上面的挑选标准处理。\n" +
+		"- 重点渠道的内容即使不适合买（例如新品发布、测评结论），也要体现出来，不要因为“不值得买”就省略。"
+	return head + "\n" + strings.Join(lines, "\n")
+}
+
+// focusFeeds 把来源 ID 换成名称，未指定来源时按全部来源说明。
+func focusFeeds(ids []string) string {
+	if len(ids) == 0 {
+		return "全部来源"
+	}
+	var names []string
+	for _, id := range ids {
+		for _, f := range source.Feeds {
+			if f.ID == id {
+				names = append(names, f.Name)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return "全部来源"
+	}
+	return strings.Join(names, "、")
+}
+
+// focusItemMatch 用一句话说明文章规则的匹配条件，词表类最多列 6 个，其余只给条数。
+func focusItemMatch(r config.ItemRule) string {
+	var parts []string
+	if r.PassAll {
+		parts = append(parts, "该来源的全部文章")
+	}
+	if len(r.Match.Keywords) > 0 {
+		parts = append(parts, "关键词 "+focusList(r.Match.Keywords))
+	}
+	if len(r.Match.Groups) > 0 {
+		parts = append(parts, fmt.Sprintf("组合词 %d 组", len(r.Match.Groups)))
+	}
+	if len(r.Match.Regex) > 0 {
+		parts = append(parts, fmt.Sprintf("正则 %d 条", len(r.Match.Regex)))
+	}
+	if len(r.Match.Authors) > 0 {
+		parts = append(parts, "作者 "+focusList(r.Match.Authors))
+	}
+	if len(r.Match.PushCategories) > 0 {
+		parts = append(parts, fmt.Sprintf("版块直接命中 %d 个", len(r.Match.PushCategories)))
+	}
+	if len(r.Match.Blocked) > 0 {
+		parts = append(parts, "屏蔽词 "+focusList(r.Match.Blocked))
+	}
+	if len(parts) == 0 {
+		return "不限条件"
+	}
+	return strings.Join(parts, "，")
+}
+
+// focusStockScope 说明补货规则盯的范围与推送开关。
+func focusStockScope(r config.StockRule) string {
+	var parts []string
+	if len(r.Merchants) > 0 {
+		parts = append(parts, fmt.Sprintf("%d 家商家整家", len(r.Merchants)))
+	}
+	if len(r.Products) > 0 {
+		parts = append(parts, fmt.Sprintf("%d 款套餐", len(r.Products)))
+	}
+	if r.PushSoldout {
+		parts = append(parts, "售罄也推送")
+	}
+	if r.PushNew {
+		parts = append(parts, "新上架也推送")
+	}
+	if len(parts) == 0 {
+		return "未选择商家与套餐"
+	}
+	return strings.Join(parts, "，")
+}
+
+func focusList(items []string) string {
+	const max = 6
+	if len(items) <= max {
+		return strings.Join(items, "、")
+	}
+	return strings.Join(items[:max], "、") + fmt.Sprintf(" 等 %d 个", len(items))
 }
 
 // material 为交给 AI 的素材及其实际包含的条数。

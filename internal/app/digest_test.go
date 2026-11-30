@@ -241,3 +241,49 @@ func TestBuildMaterialTruncation(t *testing.T) {
 		t.Errorf("应保留最新的内容:\n%s", m.text)
 	}
 }
+
+// 简报的系统提示词要带上按订阅规则整理的"关注侧重"：勾了单条推送的展开，只进简报的概览。
+func TestDigestPromptIncludesRuleFocus(t *testing.T) {
+	a, _ := newTestApp(t)
+	ctx := context.Background()
+	var got string
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Content string } `json:"messages"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		got = req.Messages[0].Content
+		w.Write([]byte(`{"model":"m-1","choices":[{"message":{"content":"今日无好价"}}]}`))
+	}))
+	defer aiSrv.Close()
+
+	cfg := a.Config().Clone()
+	cfg.AI = config.AI{Enabled: true, BaseURL: aiSrv.URL, APIKey: "k", Model: "m", TimeoutSec: 10}
+	cfg.Digest.Prompt = "我的提示词"
+	cfg.ItemRules = []config.ItemRule{
+		{ID: "r1", Name: "MeoW 全部文章", Enabled: true, Sources: []string{config.MeowBlog}, Push: true, PassAll: true, Match: config.Rules{Scope: "all"}},
+		{ID: "r2", Name: "NodeSeek 关键词", Enabled: true, Sources: []string{config.NodeSeek}, Match: config.Rules{Scope: "all", Keywords: []string{"补货", "促销"}}},
+		{ID: "r3", Name: "已停用的规则", Enabled: false, Sources: []string{config.NodeSeek}, Push: true, PassAll: true, Match: config.Rules{Scope: "all"}},
+	}
+	cfg.StockRules = []config.StockRule{{ID: "s1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}}}
+	if err := a.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	a.Store.Set(ctx, digestLastKey, time.Now().Add(-time.Minute).Format(time.RFC3339))
+	now := time.Now().Add(-5 * time.Second)
+	a.Store.InsertItem(ctx, &store.Item{Source: config.NodeSeek, GUID: "g1", Title: "DMIT 黑五", Link: "https://x/1",
+		Published: now, Fetched: now, Status: store.StatusMatched, PushStatus: store.PushNone})
+	if _, err := a.GenerateDigest(ctx, a.ManualOptions()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{"我的提示词", "用户关注侧重", "[重点] MeoW 全部文章", "[概览] NodeSeek 关键词", "关键词 补货、促销", "[补货] DMIT 整家"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("提示词缺少 %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "已停用的规则") {
+		t.Error("停用的规则不应出现在提示词里")
+	}
+}
