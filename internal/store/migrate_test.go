@@ -44,7 +44,7 @@ INSERT INTO stock_events(seq, type, ts, product_id, merchant, merchant_name, nam
 	if err != nil || len(evs) != 1 || evs[0].Price != "" || !evs[0].Received.Equal(time.Unix(1700000000, 0)) {
 		t.Fatalf("旧事件应以 ts 回填 received: %v %+v", err, evs)
 	}
-	ds, _ := s.ListDigests(ctx, 0, 10)
+	ds, _, _ := s.ListDigests(ctx, 1, 10)
 	if len(ds) != 1 || ds[0].PushStatus != PushDropped {
 		t.Fatalf("旧的 failed 状态应迁移为 dropped: %+v", ds)
 	}

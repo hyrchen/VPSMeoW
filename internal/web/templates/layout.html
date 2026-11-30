@@ -143,6 +143,37 @@
 </dialog>
 {{end}}
 
+{{/* 历史列表的批量操作栏。参数：Action（删除接口）Pager Label（单位，如“条文章”）[All：删除全部时提交 all=1 而不是筛选条件]。
+   选中后显示“已选 N 条 / 删除所选”；未选时显示“删除筛选结果（共 N 条）”。由 app.js 的 history 逻辑控制。 */}}
+{{define "bulk-bar"}}
+<div class="bulk-bar mb-2 flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-action="{{.Action}}" data-query="{{.Pager.Query}}" {{if .All}}data-all{{end}}>
+  <label class="flex items-center gap-2 text-muted-foreground"><input type="checkbox" class="input bulk-all" aria-label="全选本页">全选本页</label>
+  <span class="bulk-picked hidden items-center gap-2">
+    <span class="bulk-count font-medium text-foreground"></span>
+    <button type="button" class="btn bulk-delete" data-variant="destructive" data-size="sm">{{template "icon" "trash"}}删除所选</button>
+    <button type="button" class="btn bulk-clear" data-variant="ghost" data-size="sm">取消选择</button>
+  </span>
+  {{if .Pager.Total}}<button type="button" class="btn bulk-filter ms-auto" data-variant="ghost" data-size="sm" data-total="{{.Pager.Total}}">{{template "icon" "trash"}}{{if .All}}删除全部{{else}}删除筛选结果{{end}}（{{.Pager.Total}} {{.Label}}）</button>{{end}}
+</div>
+{{end}}
+
+{{/* 分页栏。参数：Pager Target（列表容器选择器）。页码与每页条数通过 htmx 局部刷新，地址栏同步。 */}}
+{{define "pager"}}
+{{with .Pager}}{{if .Total}}
+<nav class="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground" aria-label="分页">
+  <span class="tabular-nums">第 {{.From}}–{{.To}} 条，共 {{.Total}} 条</span>
+  <span class="flex flex-wrap items-center gap-1">
+    {{if gt .Page 1}}<a class="btn" data-variant="ghost" data-size="sm" href="{{.URL (sub .Page 1)}}" hx-get="{{.URL (sub .Page 1)}}" hx-target="{{$.Target}}" hx-swap="outerHTML" aria-label="上一页">{{template "icon" "chevron-left"}}</a>{{end}}
+    {{range .Links}}{{if eq . 0}}<span class="px-1">…</span>{{else if eq . $.Pager.Page}}<span class="btn pointer-events-none" data-variant="outline" data-size="sm" aria-current="page">{{.}}</span>{{else}}<a class="btn tabular-nums" data-variant="ghost" data-size="sm" href="{{$.Pager.URL .}}" hx-get="{{$.Pager.URL .}}" hx-target="{{$.Target}}" hx-swap="outerHTML">{{.}}</a>{{end}}{{end}}
+    {{if lt .Page .Pages}}<a class="btn" data-variant="ghost" data-size="sm" href="{{.URL (add .Page 1)}}" hx-get="{{.URL (add .Page 1)}}" hx-target="{{$.Target}}" hx-swap="outerHTML" aria-label="下一页">{{template "icon" "chevron-right"}}</a>{{end}}
+    <select class="select ms-2 h-8 w-auto pager-size" aria-label="每页条数" data-path="{{.Path}}" data-query="{{.Query}}" data-target="{{$.Target}}">
+      {{range .Sizes}}<option value="{{.}}" {{if eq . $.Pager.Size}}selected{{end}}>每页 {{.}}</option>{{end}}
+    </select>
+  </span>
+</nav>
+{{end}}{{end}}
+{{end}}
+
 {{/* 开关字段：左侧说明，右侧开关。参数：Name Label On [Desc] [Default：传入时参与“恢复默认”]。 */}}
 {{define "switch-field"}}
 <label class="flex items-center justify-between gap-4 text-sm">

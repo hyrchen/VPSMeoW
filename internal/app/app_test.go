@@ -100,7 +100,7 @@ func TestPollFeedBaselineThenPush(t *testing.T) {
 	if len(got) != 1 || got[0] != "DMIT 补货" {
 		t.Fatalf("推送结果 = %v", got)
 	}
-	list, _ := a.Store.ListItems(ctx, store.ItemQuery{View: "all", Limit: 10})
+	list, _, _ := a.Store.ListItems(ctx, store.ItemQuery{View: "all", Limit: 10})
 	status := map[string]string{}
 	for _, it := range list {
 		status[it.GUID] = it.Status
@@ -134,7 +134,7 @@ func TestPollFeedPushOff(t *testing.T) {
 	if len(m.sent()) != 0 {
 		t.Fatal("不单条推送的规则命中时不应推送")
 	}
-	list, _ := a.Store.ListItems(ctx, store.ItemQuery{View: "nopush", Limit: 10})
+	list, _, _ := a.Store.ListItems(ctx, store.ItemQuery{View: "nopush", Limit: 10})
 	if len(list) != 1 || list[0].Status != store.StatusMatched || !strings.Contains(list[0].RuleReason, "规则:NodeSeek 补货与优惠") {
 		t.Fatalf("命中内容仍应入库供汇总使用，并记录命中的规则: %+v", list)
 	}
@@ -469,7 +469,7 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 		t.Error("没有新套餐时不应再推送")
 	}
 	// 新上架记入补货历史：负数序号，已推送，带规则名与上架时的库存状态。
-	news, err := a.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Type: "new"})
+	news, _, err := a.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Type: "new"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -519,7 +519,7 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 	if got := m.sent(); len(got) != 4 || got[3] != "🏪 新商家｜NeoCloud" {
 		t.Fatalf("新商家推送 = %v", got)
 	}
-	nm, _ := a.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Type: "merchant"})
+	nm, _, _ := a.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Type: "merchant"})
 	if len(nm) != 1 || nm[0].SpecText != "2 款套餐，1 款有货" {
 		t.Fatalf("新商家历史 = %+v", nm)
 	}
@@ -530,7 +530,7 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 	if err := a.RefreshCatalog(ctx); err != nil {
 		t.Fatal(err)
 	}
-	nm, _ = a.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Type: "merchant"})
+	nm, _, _ = a.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Type: "merchant"})
 	var quiet *store.StockEvent
 	for _, e := range nm {
 		if e.Merchant == "quiet" {
@@ -559,20 +559,17 @@ func TestStockHistoryOrderAndPaging(t *testing.T) {
 		}
 	}
 	var got []string
-	q := store.StockQuery{View: "all", Limit: 2}
-	for range 4 {
-		page, err := a.Store.ListStockEvents(ctx, q)
+	for pg := 1; pg <= 3; pg++ {
+		page, total, err := a.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Page: pg, Limit: 2})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if total != 5 {
+			t.Fatalf("总数 = %d", total)
 		}
 		for _, e := range page {
 			got = append(got, e.Name)
 		}
-		if len(page) < q.Limit {
-			break
-		}
-		last := page[len(page)-1]
-		q.BeforeTS, q.BeforeSeq = last.TS.Unix(), last.Seq
 	}
 	if strings.Join(got, ",") != "套餐4,套餐3,套餐2,套餐1,套餐0" {
 		t.Errorf("翻页顺序 = %v", got)

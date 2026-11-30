@@ -30,6 +30,8 @@ type Config struct {
 	Digest Digest          `json:"digest"`
 	Feeds  map[string]Feed `json:"feeds"`
 	Stock  Stock           `json:"stock"`
+	// ItemKeepDays：文章历史保存天数，0 为永久。放在顶层，因为它对所有来源生效。
+	ItemKeepDays int `json:"item_keep_days"`
 	// ItemRules 为文章规则；StockRules 为补货规则。
 	// 字段缺失（旧版配置）时由 Parse 从旧的来源规则集与订阅 / 关注迁移而来。
 	ItemRules  []ItemRule  `json:"item_rules"`
@@ -66,7 +68,12 @@ type Digest struct {
 	Push bool `json:"push"`
 	// MaxItems：单次交给 AI 的素材条数上限，超出时保留最新的。
 	MaxItems int `json:"max_items"`
+	// KeepDays：简报保存天数，0 为永久。
+	KeepDays int `json:"keep_days"`
 }
+
+// MaxKeepDays 为保存天数上限；0 表示永久保存。
+const MaxKeepDays = 365
 
 // DefaultDigestPrompt 为默认汇总提示词；用户可在设置页修改，清空后恢复默认。
 const DefaultDigestPrompt = `你是我的 VPS 资讯助理。下面是过去一段时间从各渠道收集到的信息，包括补货事件、论坛帖子和博客文章。
@@ -168,6 +175,8 @@ type Stock struct {
 	StaleMin int `json:"stale_min"`
 	// NotifyNewMerchants：商家目录里出现新商家时推送（不依赖补货规则，关闭时只记入历史）。
 	NotifyNewMerchants bool `json:"notify_new_merchants"`
+	// KeepDays：补货历史保存天数，0 为永久。
+	KeepDays int `json:"keep_days"`
 }
 
 // MaxStockMin 为冷却与时效的上限（7 天，与库存事件保留期一致）。
@@ -241,15 +250,16 @@ func Defaults() *Config {
 	return &Config{
 		Meow:   Meow{NotifyErrors: true, NotifyStartup: true, HealthHours: 24},
 		AI:     AI{BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-chat", TimeoutSec: 60},
-		Digest: Digest{Times: []string{"09:00", "21:00"}, Prompt: DefaultDigestPrompt, Push: true, MaxItems: 120},
+		Digest: Digest{Times: []string{"09:00", "21:00"}, Prompt: DefaultDigestPrompt, Push: true, MaxItems: 120, KeepDays: 30},
 		Feeds: map[string]Feed{
 			NodeSeek: {Enabled: true, IntervalSec: 10},
 			MeowBlog: {Enabled: true, IntervalSec: 600},
 			GWVPS:    {Enabled: true, IntervalSec: 900},
 		},
-		Stock:      Stock{Enabled: true, NotifyNewMerchants: true},
-		ItemRules:  defaultItemRules(),
-		StockRules: []StockRule{},
+		Stock:        Stock{Enabled: true, NotifyNewMerchants: true, KeepDays: 7},
+		ItemKeepDays: 30,
+		ItemRules:    defaultItemRules(),
+		StockRules:   []StockRule{},
 	}
 }
 
@@ -452,6 +462,14 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("规则 ID 重复：%s", r.ID)
 		}
 		ids[r.ID] = true
+	}
+	for _, d := range []struct {
+		name string
+		v    int
+	}{{"文章", c.ItemKeepDays}, {"补货历史", c.Stock.KeepDays}, {"简报", c.Digest.KeepDays}} {
+		if d.v < 0 || d.v > MaxKeepDays {
+			return fmt.Errorf("%s保存天数必须在 1–%d 之间，0 为永久保存", d.name, MaxKeepDays)
+		}
 	}
 	s := c.Stock
 	if s.CooldownMin < 0 || s.CooldownMin > MaxStockMin || s.StaleMin < 0 || s.StaleMin > MaxStockMin {

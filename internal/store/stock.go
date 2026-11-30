@@ -111,18 +111,16 @@ type StockQuery struct {
 	// 但没推出去的（售罄不推、冷却、过期、推送失败、开关关闭等）；outside = 规则不涉及的事件。
 	View     string
 	Merchant string
-	Type     string // restock | soldout | new，空为全部
+	Type     string // restock | soldout | new | merchant，空为全部
 	Q        string // 搜索套餐名、产品线、配置、商家名
-	// 分页游标：上一页最后一条的事件时间与序号，取 (ts, seq) 更早的。BeforeTS 为 0 表示第一页。
-	BeforeTS  int64
-	BeforeSeq int64
-	Limit     int
+	// 分页：Page 从 1 开始，Limit 为每页条数。
+	Page  int
+	Limit int
 }
 
-// ListStockEvents 按筛选条件返回补货历史，按事件时间倒序（同一时间再按序号）。
-// 不只按序号排：本地生成的新上架事件序号为负数，和 StockPing 的序号不在同一条时间线上。
-func (s *Store) ListStockEvents(ctx context.Context, q StockQuery) ([]*StockEvent, error) {
-	var where []string
+// where 返回筛选条件（不含分页）。已删除（隐藏）的事件不出现在任何列表里。
+func (q StockQuery) where() (string, []any) {
+	where := []string{"deleted = 0"}
 	var args []any
 	switch q.View {
 	case "all":
@@ -146,20 +144,49 @@ func (s *Store) ListStockEvents(ctx context.Context, q StockQuery) ([]*StockEven
 		where = append(where, "(name LIKE ? OR line LIKE ? OR spec_text LIKE ? OR merchant_name LIKE ?)")
 		args = append(args, like, like, like, like)
 	}
-	if q.BeforeTS > 0 {
-		where = append(where, "(ts < ? OR (ts = ? AND seq < ?))")
-		args = append(args, q.BeforeTS, q.BeforeTS, q.BeforeSeq)
+	return strings.Join(where, " AND "), args
+}
+
+// ListStockEvents 按筛选条件分页返回补货历史，按事件时间倒序（同一时间再按序号），以及总数。
+// 不只按序号排：本地生成的新上架事件序号为负数，和 StockPing 的序号不在同一条时间线上。
+func (s *Store) ListStockEvents(ctx context.Context, q StockQuery) ([]*StockEvent, int, error) {
+	where, args := q.where()
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM stock_events WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("统计补货历史失败: %w", err)
 	}
-	sqlText := `SELECT ` + stockCols + ` FROM stock_events`
-	if len(where) > 0 {
-		sqlText += " WHERE " + strings.Join(where, " AND ")
+	limit, offset := pageArgs(q.Page, q.Limit)
+	list, err := s.queryStock(ctx, `SELECT `+stockCols+` FROM stock_events WHERE `+where+` ORDER BY ts DESC, seq DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	return list, total, err
+}
+
+// HideStockEvents 把指定事件从补货历史里删除（只打标记）：记录仍用于冷却判断与按序号去重，
+// 到了保存期限随过期清理一起真正删除。返回实际删除的条数。
+func (s *Store) HideStockEvents(ctx context.Context, seqs []int64) (int, error) {
+	if len(seqs) == 0 {
+		return 0, nil
 	}
-	if q.Limit <= 0 {
-		q.Limit = 50
+	args := make([]any, len(seqs))
+	for i, v := range seqs {
+		args[i] = v
 	}
-	sqlText += " ORDER BY ts DESC, seq DESC LIMIT ?"
-	args = append(args, q.Limit)
-	return s.queryStock(ctx, sqlText, args...)
+	res, err := s.db.ExecContext(ctx, `UPDATE stock_events SET deleted = 1 WHERE deleted = 0 AND seq IN (`+placeholders(len(seqs))+`)`, args...)
+	if err != nil {
+		return 0, fmt.Errorf("删除补货历史失败: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// HideStockEventsMatching 删除（隐藏）符合筛选条件的全部事件，不限当前页。
+func (s *Store) HideStockEventsMatching(ctx context.Context, q StockQuery) (int, error) {
+	where, args := q.where()
+	res, err := s.db.ExecContext(ctx, `UPDATE stock_events SET deleted = 1 WHERE `+where, args...)
+	if err != nil {
+		return 0, fmt.Errorf("删除补货历史失败: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 // StockMerchant 为补货历史里出现过的商家，用作筛选项。
@@ -170,7 +197,7 @@ type StockMerchant struct {
 
 // StockMerchants 返回补货历史里出现过的商家，按名称排序。
 func (s *Store) StockMerchants(ctx context.Context) ([]StockMerchant, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT merchant, MAX(merchant_name) FROM stock_events GROUP BY merchant ORDER BY 2 COLLATE NOCASE`)
+	rows, err := s.db.QueryContext(ctx, `SELECT merchant, MAX(merchant_name) FROM stock_events WHERE deleted = 0 GROUP BY merchant ORDER BY 2 COLLATE NOCASE`)
 	if err != nil {
 		return nil, fmt.Errorf("查询补货商家失败: %w", err)
 	}

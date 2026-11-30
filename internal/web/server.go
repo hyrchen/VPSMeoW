@@ -107,15 +107,18 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /digests", auth(s.digestsPage))
 	mux.Handle("GET /digests/settings", auth(s.digestSettingsPage))
 	mux.Handle("POST /digests/now", auth(s.digestNow))
+	mux.Handle("POST /digests/delete", auth(s.digestsDelete))
 
 	mux.Handle("GET /items", auth(s.itemRulesPage))
 	mux.Handle("GET /items/history", auth(s.itemsHistory))
+	mux.Handle("POST /items/delete", auth(s.itemsDelete))
 	mux.Handle("GET /items/rules/{id}", auth(s.itemRuleForm))
 	mux.Handle("POST /items/rules/{id}", auth(s.itemRuleSave))
 	mux.Handle("GET /items/{id}", auth(s.itemRow))
 
 	mux.Handle("GET /stock", auth(s.stockRulesPage))
 	mux.Handle("GET /stock/history", auth(s.stockHistory))
+	mux.Handle("POST /stock/delete", auth(s.stockDelete))
 	mux.Handle("GET /stock/rules/{id}", auth(s.stockRuleForm))
 	mux.Handle("GET /stock/catalog", auth(s.stockCatalog))
 	mux.Handle("POST /stock/rules/{id}", auth(s.stockRuleSave))
@@ -547,6 +550,15 @@ var funcs = template.FuncMap{
 		return strings.Join(parts, "；")
 	},
 	"inList": func(v string, list []string) bool { return slices.Contains(list, v) },
+	"add":    func(a, b int) int { return a + b },
+	// keepText 描述保存期限，0 为永久。
+	"keepText": func(days int) string {
+		if days <= 0 {
+			return "永久保存。"
+		}
+		return fmt.Sprintf("保留 %d 天。", days)
+	},
+	"sub": func(a, b int) int { return a - b },
 	// defaults 返回出厂默认配置，供设置表单的“恢复默认”使用。
 	"defaults": func() *config.Config { return config.Defaults() },
 	// version 返回构建版本，本地构建显示 dev。

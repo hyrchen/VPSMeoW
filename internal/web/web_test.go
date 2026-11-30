@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,8 +23,8 @@ func TestTemplatesParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"dashboard", "digests", "digest-settings", "digest-rows", "item-rules", "item-rule-form", "items-history",
-		"item-list", "stock-rules", "stock-rule-form", "stock-history", "stock-list", "stock-rows", "rule-toggle", "dialogs", "status-rows"} {
+	for _, name := range []string{"dashboard", "digests", "digest-settings", "digest-list", "item-rules", "item-rule-form", "items-history",
+		"item-list", "stock-rules", "stock-rule-form", "stock-history", "stock-list", "rule-toggle", "dialogs", "status-rows", "pager", "bulk-bar"} {
 		if s.tmpl.Lookup(name) == nil {
 			t.Errorf("缺少模板 %s", name)
 		}
@@ -289,5 +290,54 @@ func TestOldURLsRedirect(t *testing.T) {
 		if w.Code != http.StatusMovedPermanently || w.Header().Get("Location") != to {
 			t.Errorf("%s 应跳转到 %s，得到 %d %s", from, to, w.Code, w.Header().Get("Location"))
 		}
+	}
+}
+
+// 历史分页、删除接口与保存天数设置。
+func TestHistoryPagingDeleteAndKeepDays(t *testing.T) {
+	s, get, hx := testSession(t)
+	ctx := context.Background()
+	now := time.Now()
+	for i := range 25 {
+		s.App.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: int64(i + 1), Type: "restock", TS: now.Add(time.Duration(i) * time.Second),
+			ProductID: fmt.Sprint("dmit:", i), Merchant: "dmit", MerchantName: "DMIT", Name: fmt.Sprintf("P%02d", i), Matched: true, PushStatus: store.PushSent})
+	}
+	p1 := get("/stock/history")
+	if !strings.Contains(p1, "共 25 条") || !strings.Contains(p1, "P24") || strings.Contains(p1, "P04") {
+		t.Fatalf("第 1 页应为最新 20 条并显示总数")
+	}
+	if p2 := get("/stock/history?page=2"); !strings.Contains(p2, "P04") || strings.Contains(p2, "P05") {
+		t.Error("第 2 页应为剩下的 5 条")
+	}
+	if p := get("/stock/history?size=50"); !strings.Contains(p, "P00") {
+		t.Error("每页 50 条应显示全部")
+	}
+	// 单条、多选删除
+	if w := hx("/stock/delete", url.Values{"id": {"25"}}); !strings.Contains(w.Body.String(), "已删除 1 条") || w.Header().Get("HX-Trigger") != "history-changed" {
+		t.Errorf("单条删除: %s %v", w.Body.String(), w.Header())
+	}
+	hx("/stock/delete", url.Values{"id": {"24", "23"}})
+	if p := get("/stock/history"); !strings.Contains(p, "共 22 条") || strings.Contains(p, "P24") {
+		t.Error("多选删除后应剩 22 条")
+	}
+	// 删除筛选结果：只删搜索命中的
+	if w := hx("/stock/delete", url.Values{"scope": {"filter"}, "query": {"q=P1"}}); !strings.Contains(w.Body.String(), "已删除 10 条") {
+		t.Errorf("按筛选删除: %s", w.Body.String())
+	}
+	if p := get("/stock/history?size=50"); !strings.Contains(p, "共 12 条") {
+		t.Error("按筛选删除后应剩 12 条")
+	}
+	// 保存天数：三处设置分别保存，非法值拒绝
+	hx("/settings/feeds", url.Values{"nodeseek_interval": {"10"}, "meowblog_interval": {"600"}, "gwvps_interval": {"900"}, "keep_days": {"0"}})
+	hx("/settings/stock", url.Values{"enabled": {"on"}, "keep_days": {"14"}})
+	if w := hx("/settings/stock", url.Values{"keep_days": {"999"}}); !strings.Contains(w.Body.String(), "保存天数") {
+		t.Errorf("超出范围应拒绝: %s", w.Body.String())
+	}
+	c := s.App.Config()
+	if c.ItemKeepDays != 0 || c.Stock.KeepDays != 14 {
+		t.Errorf("保存天数 = %d %d", c.ItemKeepDays, c.Stock.KeepDays)
+	}
+	if !strings.Contains(get("/items/history"), "永久保存") || !strings.Contains(get("/stock/history"), "保留 14 天") {
+		t.Error("页面说明应反映保存天数")
 	}
 }

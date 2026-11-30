@@ -87,6 +87,7 @@ func New(ctx context.Context, st *store.Store) (*App, error) {
 	a.wake["stock"] = make(chan struct{}, 1)
 	a.wake["catalog"] = make(chan struct{}, 1)
 	a.wake["digest"] = make(chan struct{}, 1)
+	a.wake["prune"] = make(chan struct{}, 1)
 	a.loadCatalog(ctx)
 	return a, nil
 }
@@ -154,6 +155,9 @@ func (a *App) saveLocked(ctx context.Context, c *config.Config) error {
 	}
 	if old.Digest.Enabled != c.Digest.Enabled || !slices.Equal(old.Digest.Times, c.Digest.Times) {
 		a.Wake("digest")
+	}
+	if old.ItemKeepDays != c.ItemKeepDays || old.Stock.KeepDays != c.Stock.KeepDays || old.Digest.KeepDays != c.Digest.KeepDays {
+		a.Wake("prune")
 	}
 	return nil
 }
@@ -285,17 +289,15 @@ func (a *App) Run(ctx context.Context) {
 	wg.Wait()
 }
 
+// runPrune 每 6 小时按配置的保存天数清理一次；保存天数改动后立即清理一次。
 func (a *App) runPrune(ctx context.Context) {
-	t := time.NewTicker(6 * time.Hour)
-	defer t.Stop()
 	for {
-		if err := a.Store.Prune(ctx, 30, 7); err != nil && ctx.Err() == nil {
+		cfg := a.Config()
+		if err := a.Store.Prune(ctx, cfg.ItemKeepDays, cfg.Stock.KeepDays, cfg.Digest.KeepDays); err != nil && ctx.Err() == nil {
 			a.Log("error", "store", err.Error())
 		}
-		select {
-		case <-ctx.Done():
+		if !a.sleep(ctx, "prune", 6*time.Hour) {
 			return
-		case <-t.C:
 		}
 	}
 }

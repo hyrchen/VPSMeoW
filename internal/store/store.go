@@ -134,6 +134,12 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	// deleted：在历史里删除的记录只打标记（仍用于去重与冷却），到保存期限随过期清理一起删除。
+	for _, t := range []string{"items", "stock_events"} {
+		if _, err := addColumn(db, t, "deleted", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
 	// in_stock：新上架事件发现时是否有货。
 	if _, err := addColumn(db, "stock_events", "in_stock", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
@@ -227,17 +233,23 @@ func (s *Store) DeleteAllSessions(ctx context.Context) error {
 	return err
 }
 
-// Prune 清理过期数据，防止数据库无限增长。
-func (s *Store) Prune(ctx context.Context, itemDays, stockDays int) error {
+// Prune 清理过期数据，防止数据库无限增长。保存天数为 0 时该类永久保存；待推送的记录不清理。
+// 文章按抓取时间算：抓到很久以前发布的旧文章时，不会刚写入就被清掉而导致下一轮重复入库。
+func (s *Store) Prune(ctx context.Context, itemDays, stockDays, digestDays int) error {
 	now := time.Now()
-	stmts := []struct {
+	type stmt struct {
 		q    string
 		args []any
-	}{
-		{`DELETE FROM items WHERE published < ? AND push_status NOT IN ('pending')`, []any{now.AddDate(0, 0, -itemDays).Unix()}},
-		{`DELETE FROM stock_events WHERE ts < ? AND push_status NOT IN ('pending')`, []any{now.AddDate(0, 0, -stockDays).Unix()}},
-		{`DELETE FROM digests WHERE created_at < ?`, []any{now.AddDate(0, 0, -itemDays).Unix()}},
-		{`DELETE FROM sessions WHERE expires < ?`, []any{now.Unix()}},
+	}
+	stmts := []stmt{{`DELETE FROM sessions WHERE expires < ?`, []any{now.Unix()}}}
+	if itemDays > 0 {
+		stmts = append(stmts, stmt{`DELETE FROM items WHERE fetched < ? AND push_status NOT IN ('pending')`, []any{now.AddDate(0, 0, -itemDays).Unix()}})
+	}
+	if stockDays > 0 {
+		stmts = append(stmts, stmt{`DELETE FROM stock_events WHERE received < ? AND push_status NOT IN ('pending')`, []any{now.AddDate(0, 0, -stockDays).Unix()}})
+	}
+	if digestDays > 0 {
+		stmts = append(stmts, stmt{`DELETE FROM digests WHERE created_at < ?`, []any{now.AddDate(0, 0, -digestDays).Unix()}})
 	}
 	for _, st := range stmts {
 		if _, err := s.db.ExecContext(ctx, st.q, st.args...); err != nil {

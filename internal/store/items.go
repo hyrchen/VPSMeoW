@@ -147,15 +147,17 @@ type ItemQuery struct {
 	Source string // 空为全部
 	// View：互不重叠的分类，all 为全部。空（默认）= 已推送；nopush = 命中但规则不单条推送；
 	// failed = 命中、要推送但没推出去（待推送 / 已丢弃）；unmatched = 未命中规则或基线。
-	View   string
-	Kind   string // AI 分类
-	Q      string
-	Before int64 // 分页游标：id < Before
-	Limit  int
+	View string
+	Kind string // AI 分类
+	Q    string
+	// 分页：Page 从 1 开始，Limit 为每页条数。
+	Page  int
+	Limit int
 }
 
-func (s *Store) ListItems(ctx context.Context, q ItemQuery) ([]*Item, error) {
-	var where []string
+// where 返回筛选条件（不含分页）。已删除（隐藏）的文章不出现在任何列表里。
+func (q ItemQuery) where() (string, []any) {
+	where := []string{"deleted = 0"}
 	var args []any
 	if q.Source != "" {
 		where = append(where, "source = ?")
@@ -181,22 +183,60 @@ func (s *Store) ListItems(ctx context.Context, q ItemQuery) ([]*Item, error) {
 		like := "%" + q.Q + "%"
 		args = append(args, like, like, like, like, like)
 	}
-	if q.Before > 0 {
-		where = append(where, "id < ?")
-		args = append(args, q.Before)
-	}
-	sqlText := `SELECT ` + itemCols + ` FROM items`
-	if len(where) > 0 {
-		sqlText += " WHERE " + strings.Join(where, " AND ")
-	}
-	if q.Limit <= 0 {
-		q.Limit = 30
-	}
-	sqlText += " ORDER BY id DESC LIMIT ?"
-	args = append(args, q.Limit)
-	return s.queryItems(ctx, sqlText, args...)
+	return strings.Join(where, " AND "), args
 }
 
+// ListItems 按筛选条件分页返回文章（按 id 倒序），以及符合条件的总数。
+func (s *Store) ListItems(ctx context.Context, q ItemQuery) ([]*Item, int, error) {
+	where, args := q.where()
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM items WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("统计文章失败: %w", err)
+	}
+	limit, offset := pageArgs(q.Page, q.Limit)
+	list, err := s.queryItems(ctx, `SELECT `+itemCols+` FROM items WHERE `+where+` ORDER BY id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	return list, total, err
+}
+
+// HideItems 把指定文章从历史里删除（只打标记）：记录仍用于去重，避免下一轮抓取把它当成新文章再处理、再推送；
+// 到了保存期限随过期清理一起真正删除。返回实际删除的条数。
+func (s *Store) HideItems(ctx context.Context, ids []int64) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE items SET deleted = 1 WHERE deleted = 0 AND id IN (`+placeholders(len(ids))+`)`, args...)
+	if err != nil {
+		return 0, fmt.Errorf("删除文章失败: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// HideItemsMatching 删除（隐藏）符合筛选条件的全部文章，不限当前页。
+func (s *Store) HideItemsMatching(ctx context.Context, q ItemQuery) (int, error) {
+	where, args := q.where()
+	res, err := s.db.ExecContext(ctx, `UPDATE items SET deleted = 1 WHERE `+where, args...)
+	if err != nil {
+		return 0, fmt.Errorf("删除文章失败: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// pageArgs 把页码、每页条数换成 LIMIT / OFFSET；页码小于 1 按第 1 页。
+func pageArgs(page, limit int) (int, int) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if page < 1 {
+		page = 1
+	}
+	return limit, (page - 1) * limit
+}
 func (s *Store) queryItems(ctx context.Context, q string, args ...any) ([]*Item, error) {
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -226,11 +266,11 @@ func (s *Store) TodayCounts(ctx context.Context, dayStart time.Time) (Counts, er
 	var c Counts
 	t := dayStart.Unix()
 	err := s.db.QueryRowContext(ctx, `SELECT
- (SELECT COUNT(1) FROM items WHERE fetched >= ?),
- (SELECT COUNT(1) FROM items WHERE fetched >= ? AND status = 'matched'),
- (SELECT COUNT(1) FROM items WHERE pushed_at >= ? AND push_status = 'sent'),
- (SELECT COUNT(1) FROM stock_events WHERE ts >= ?),
- (SELECT COUNT(1) FROM stock_events WHERE ts >= ? AND push_status = 'sent')`, t, t, t, t, t).
+ (SELECT COUNT(1) FROM items WHERE fetched >= ? AND deleted = 0),
+ (SELECT COUNT(1) FROM items WHERE fetched >= ? AND status = 'matched' AND deleted = 0),
+ (SELECT COUNT(1) FROM items WHERE pushed_at >= ? AND push_status = 'sent' AND deleted = 0),
+ (SELECT COUNT(1) FROM stock_events WHERE ts >= ? AND deleted = 0),
+ (SELECT COUNT(1) FROM stock_events WHERE ts >= ? AND push_status = 'sent' AND deleted = 0)`, t, t, t, t, t).
 		Scan(&c.ItemsToday, &c.MatchedToday, &c.PushedToday, &c.StockToday, &c.StockPushed)
 	return c, err
 }

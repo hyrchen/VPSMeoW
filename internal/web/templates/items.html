@@ -1,8 +1,9 @@
 {{define "item-card"}}
 {{/* data-view：卡片所属的筛选分类，与文章历史的范围选项一致，供实时更新判断是否显示在当前列表。 */}}
-<article class="card mb-3 gap-2 py-4{{if ne .Status "matched"}} bg-transparent opacity-70 shadow-none{{end}}" id="item-{{.ID}}" data-size="sm" data-view="{{if ne .Status "matched"}}unmatched{{else if eq .PushStatus "sent"}}{{else if eq .PushStatus "none"}}nopush{{else}}failed{{end}}">
+<article class="history-row card mb-3 gap-2 py-4{{if ne .Status "matched"}} bg-transparent opacity-70 shadow-none{{end}}" id="item-{{.ID}}" data-id="{{.ID}}" data-size="sm" data-view="{{if ne .Status "matched"}}unmatched{{else if eq .PushStatus "sent"}}{{else if eq .PushStatus "none"}}nopush{{else}}failed{{end}}">
   <header>
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      <input type="checkbox" class="input bulk-pick" value="{{.ID}}" aria-label="选择 {{.Title}}">
       <span class="font-medium text-foreground">{{sourceName .Source}}</span>
       {{if .Category}}<span>{{catName .Source .Category}}</span>{{end}}
       {{if .Author}}<span>@{{.Author}}</span>{{end}}
@@ -12,6 +13,7 @@
         {{if eq .PushStatus "sent"}}<span class="badge" data-variant="success" title="已推送 {{fmtFull .PushedAt}}">已推送</span>
         {{else if eq .PushStatus "pending"}}<span class="badge" data-variant="warning" title="{{.PushError}}">待推送</span>
         {{else if eq .PushStatus "dropped"}}<span class="badge" data-variant="secondary" title="{{.PushError}}">已丢弃</span>{{end}}
+        <button type="button" class="btn row-delete -my-1" data-variant="ghost" data-size="icon-sm" aria-label="删除这篇文章" title="删除">{{template "icon" "trash"}}</button>
       </span>
     </div>
     <h3 class="text-sm font-medium leading-snug"><a class="hover:underline" href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a></h3>
@@ -25,16 +27,12 @@
 </article>
 {{end}}
 
-{{define "item-rows"}}
-{{range .Items}}{{template "item-card" .}}{{end}}
-{{if .Next}}
-<button class="btn w-full" data-variant="outline" hx-get="/items/history?source={{.Query.Source}}&view={{.Query.View}}&q={{.Query.Q}}&before={{.Next}}" hx-target="this" hx-swap="outerHTML">加载更多</button>
-{{end}}
-{{end}}
-
 {{define "item-list"}}
-<div id="item-list" {{if and (not .Query.Q) (not .Query.Source)}}data-live="item" data-view="{{.Query.View}}"{{end}}>
-  {{template "item-rows" .}}
+{{/* 实时插入新文章只在第 1 页、没有搜索和来源筛选时进行。 */}}
+<div id="item-list" class="history" hx-get="{{.Pager.URL .Pager.Page}}" hx-trigger="history-changed from:body" hx-swap="outerHTML" {{if and (not .Query.Q) (not .Query.Source) (eq .Pager.Page 1)}}data-live="item" data-view="{{.Query.View}}"{{end}}>
+  {{if .Items}}{{template "bulk-bar" (dict "Action" "/items/delete" "Pager" .Pager "Label" "篇")}}{{end}}
+  <div class="history-items">{{range .Items}}{{template "item-card" .}}{{end}}</div>
+  {{template "pager" (dict "Pager" .Pager "Target" "#item-list")}}
   {{if not .Items}}
     {{if or .Query.Q .Query.Source}}{{template "empty" (dict "Icon" "search" "Title" "没有符合筛选条件的文章" "Desc" "换个关键词，或把范围切换到“全部文章”看看。" "Href" "/items/history?view=all" "Action" "清除筛选")}}
     {{else if eq .Query.View "all"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有抓取到文章" "Desc" "来源首次扫描只建立基线，之后的新文章才会出现在这里。")}}
@@ -42,15 +40,18 @@
     {{else if eq .Query.View "failed"}}{{template "empty" (dict "Icon" "inbox" "Title" "没有推送失败的文章" "Desc" "要推送的文章都已推出去。")}}
     {{else if eq .Query.View "unmatched"}}{{template "empty" (dict "Icon" "inbox" "Title" "没有未命中的文章" "Desc" "没命中任何规则的文章会出现在这里。")}}
     {{else}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有推送过文章" "Desc" "命中开启了单条推送的规则后会出现在这里。" "Href" "/items/history?view=all" "Action" "查看全部文章")}}{{end}}
+    {{if gt .Pager.Page 1}}<p class="mt-3 text-center text-sm"><a class="text-primary hover:underline" href="{{.Pager.URL 1}}">回到第 1 页</a></p>{{end}}
   {{end}}
 </div>
 {{end}}
 
 {{define "items-history"}}{{template "head" .}}
-{{template "page-title" (dict "Title" "文章" "Desc" "各来源抓取到的文章，新文章会实时出现。")}}
+{{template "page-title" (dict "Title" "文章" "Desc" (printf "各来源抓取到的文章，新文章会实时出现。%s" (keepText .Cfg.ItemKeepDays)))}}
 {{template "items-nav" .Tab}}
 {{with .Data}}
+{{/* 换筛选条件时回到第 1 页（不带 page）；每页条数保留。 */}}
 <form class="toolbar" hx-get="/items/history" hx-target="#item-list" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" onsubmit="return false">
+  <input type="hidden" name="size" value="{{.Pager.Size}}">
   <select class="select" name="source" aria-label="来源" data-default="">
     <option value="">全部来源</option>
     {{range .Feeds}}<option value="{{.ID}}" {{if eq $.Data.Query.Source .ID}}selected{{end}}>{{.Name}}</option>{{end}}
@@ -102,7 +103,7 @@
 {{end}}
 
 <details class="card group gap-0! py-0!">
-  <summary class="w-full cursor-pointer justify-between px-6 py-5 font-medium"><span>来源设置 <span class="ms-2 text-sm font-normal text-muted-foreground">抓取开关与轮询间隔</span></span><span class="transition-transform group-open:rotate-180">{{template "icon" "chevron-down"}}</span></summary>
+  <summary class="w-full cursor-pointer justify-between px-6 py-5 font-medium"><span>来源设置 <span class="ms-2 text-sm font-normal text-muted-foreground">抓取开关、轮询间隔与保存时间</span></span><span class="transition-transform group-open:rotate-180">{{template "icon" "chevron-down"}}</span></summary>
   <form class="form pb-6" hx-post="/settings/feeds" hx-swap="none">
     <section class="px-0!">
       <div class="table-container">
@@ -120,6 +121,7 @@
         </tbody>
       </table>
       </div>
+      <div class="field mt-5 max-w-sm px-6"><label for="it-keep">文章保存（天）</label><input type="number" id="it-keep" name="keep_days" min="0" max="365" value="{{$cfg.ItemKeepDays}}" data-default="{{(defaults).ItemKeepDays}}"><p>超过这个天数的文章会自动清理，0 为永久保存。默认 {{(defaults).ItemKeepDays}} 天。</p></div>
     </section>
     <footer class="mt-4 flex items-center gap-2 border-t px-6 pt-4"><button type="submit" class="btn">保存</button><button type="button" class="btn" data-variant="ghost" data-reset-defaults>{{template "icon" "refresh"}}恢复默认</button></footer>
   </form>

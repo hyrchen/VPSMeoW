@@ -41,7 +41,7 @@
 {{end}}
 
 <details class="card group gap-0! py-0!">
-  <summary class="w-full cursor-pointer justify-between px-6 py-5 font-medium"><span>补货设置 <span class="ms-2 text-sm font-normal text-muted-foreground">总开关、新商家提醒、冷却与时效</span></span><span class="transition-transform group-open:rotate-180">{{template "icon" "chevron-down"}}</span></summary>
+  <summary class="w-full cursor-pointer justify-between px-6 py-5 font-medium"><span>补货设置 <span class="ms-2 text-sm font-normal text-muted-foreground">总开关、新商家提醒、冷却、时效与保存时间</span></span><span class="transition-transform group-open:rotate-180">{{template "icon" "chevron-down"}}</span></summary>
   <form class="form px-6 pb-6" hx-post="/settings/stock" hx-swap="none">
     <section class="grid gap-5 px-0!">
       {{template "switch-field" (dict "Name" "enabled" "Label" "启用补货监控" "On" $cfg.Stock.Enabled)}}
@@ -49,6 +49,7 @@
       <div class="grid gap-5 sm:grid-cols-2">
         <div class="field"><label for="st-cd">冷却（分钟）</label><input type="number" id="st-cd" name="cooldown_min" min="0" max="10080" value="{{$cfg.Stock.CooldownMin}}" data-default="{{(defaults).Stock.CooldownMin}}"><p>同一套餐推送补货后，这段时间内不再推送。0 为关闭（默认）。</p></div>
         <div class="field"><label for="st-stale">时效（分钟）</label><input type="number" id="st-stale" name="stale_min" min="0" max="10080" value="{{$cfg.Stock.StaleMin}}" data-default="{{(defaults).Stock.StaleMin}}"><p>断线恢复后，超过时效的事件只记录不推送。0 为关闭（默认），补发全部。</p></div>
+        <div class="field"><label for="st-keep">历史保存（天）</label><input type="number" id="st-keep" name="keep_days" min="0" max="365" value="{{$cfg.Stock.KeepDays}}" data-default="{{(defaults).Stock.KeepDays}}"><p>补货历史超过这个天数自动清理，0 为永久保存。默认 {{(defaults).Stock.KeepDays}} 天。</p></div>
       </div>
     </section>
     <footer class="mt-6 flex items-center gap-2 border-t pt-4">
@@ -133,8 +134,9 @@
 {{template "foot" .}}{{end}}
 
 {{define "stock-row"}}
-<tr>
-  <td class="ps-4 text-muted-foreground tabular-nums" title="{{fmtFull .TS}}">{{fmtTime .TS}}</td>
+<tr class="history-row" data-id="{{.Seq}}">
+  <td class="w-0 ps-4 pe-0"><input type="checkbox" class="input bulk-pick" value="{{.Seq}}" aria-label="选择 {{.Name}}"></td>
+  <td class="text-muted-foreground tabular-nums" title="{{fmtFull .TS}}">{{fmtTime .TS}}</td>
   <td>{{if eq .Type "restock"}}<span class="badge" data-variant="success">补货</span>{{else if eq .Type "merchant"}}<span class="badge" data-variant="primary">新商家</span>{{else if eq .Type "new"}}<span class="badge" data-variant="primary" title="{{if .InStock}}上架时有货{{else}}上架时暂无货{{end}}">新上架</span>{{else}}<span class="badge" data-variant="secondary">售罄</span>{{end}}</td>
   <td class="font-medium">{{.MerchantName}}</td>
   <td class="whitespace-normal">
@@ -148,38 +150,39 @@
     {{else if eq .PushStatus "dropped"}}<span class="badge" data-variant="secondary" title="{{.PushError}}">已丢弃</span>
     {{else}}<span class="text-muted-foreground">—</span>{{end}}
   </td>
+  <td class="w-0 pe-3"><button type="button" class="btn row-delete" data-variant="ghost" data-size="icon-sm" aria-label="删除这条记录" title="删除">{{template "icon" "trash"}}</button></td>
 </tr>
 {{end}}
 
-{{define "stock-rows"}}
-{{range .Events}}{{template "stock-row" .}}{{end}}
-{{if .Next}}<tr class="hover:bg-transparent!"><td colspan="6" class="p-3"><button class="btn w-full" data-variant="outline" hx-get="/stock/history?view={{.Query.View}}&merchant={{.Query.Merchant}}&type={{.Query.Type}}&q={{.Query.Q}}&before={{.Next}}" hx-target="closest tr" hx-swap="outerHTML">加载更多</button></td></tr>{{end}}
-{{end}}
-
 {{define "stock-list"}}
-<div id="stock-list">
+<div id="stock-list" class="history" hx-get="{{.Pager.URL .Pager.Page}}" hx-trigger="history-changed from:body" hx-swap="outerHTML">
 {{if .Events}}
+{{template "bulk-bar" (dict "Action" "/stock/delete" "Pager" .Pager "Label" "条")}}
 <div class="table-container rounded-xl border bg-card">
 <table class="table stock-table">
-  <thead><tr><th class="ps-4">时间</th><th>事件</th><th>商家</th><th>套餐</th><th>说明</th><th class="pe-4">推送</th></tr></thead>
-  <tbody>{{template "stock-rows" .}}</tbody>
+  <thead><tr><th class="w-0 ps-4 pe-0"></th><th>时间</th><th>事件</th><th>商家</th><th>套餐</th><th>说明</th><th>推送</th><th class="w-0 pe-3"></th></tr></thead>
+  <tbody>{{range .Events}}{{template "stock-row" .}}{{end}}</tbody>
 </table>
 </div>
+{{template "pager" (dict "Pager" .Pager "Target" "#stock-list")}}
 {{else}}
   {{if or .Query.Merchant .Query.Type .Query.Q}}{{template "empty" (dict "Icon" "search" "Title" "没有符合筛选条件的记录" "Desc" "换个商家或关键词试试。")}}
   {{else if eq .Query.View "all"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有收到补货事件" "Desc" "只有启用的规则涉及的商家才会请求事件。")}}
   {{else if eq .Query.View "outside"}}{{template "empty" (dict "Icon" "inbox" "Title" "没有规则外的事件" "Desc" "只请求规则涉及的商家的事件，规则外的通常很少。")}}
   {{else if eq .Query.View "unpushed"}}{{template "empty" (dict "Icon" "inbox" "Title" "没有未推送的事件" "Desc" "规则涉及的事件都已推送。售罄不推送、冷却、过期或推送失败的会出现在这里。")}}
   {{else}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有推送过补货通知" "Desc" "可以把范围切换到“全部事件”看看。")}}{{end}}
+  {{if gt .Pager.Page 1}}<p class="mt-3 text-center text-sm"><a class="text-primary hover:underline" href="{{.Pager.URL 1}}">回到第 1 页</a></p>{{end}}
 {{end}}
 </div>
 {{end}}
 
 {{define "stock-history"}}{{template "head" .}}
-{{template "page-title" (dict "Title" "补货" "Desc" "补货、售罄、规则商家的新上架套餐，以及新收录的商家，保留 7 天。")}}
+{{template "page-title" (dict "Title" "补货" "Desc" (printf "补货、售罄、规则商家的新上架套餐，以及新收录的商家。%s" (keepText .Cfg.Stock.KeepDays)))}}
 {{template "stock-nav" .Tab}}
 {{with .Data}}
+{{/* 换筛选条件时回到第 1 页（不带 page）；每页条数保留。 */}}
 <form class="toolbar" hx-get="/stock/history" hx-target="#stock-list" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" onsubmit="return false">
+  <input type="hidden" name="size" value="{{.Pager.Size}}">
   {{/* 范围：除“全部”外互不重叠。规则涉及的事件分已推送 / 未推送，规则不涉及的单独一类。 */}}
   <select class="select" name="view" aria-label="范围" data-default="" title="已推送：实际推送过的；未推送：规则涉及或新商家、但没推出去的（售罄不推送、冷却、过期、推送失败、开关关闭等）；规则外：规则不涉及的商家的事件">
     <option value="all" {{if eq .Query.View "all"}}selected{{end}}>全部事件</option>

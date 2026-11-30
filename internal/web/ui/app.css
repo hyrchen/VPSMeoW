@@ -83,6 +83,10 @@
   .toolbar > .select { @apply h-9 min-w-0 flex-1 basis-0 sm:w-36 sm:flex-none sm:basis-auto; }
   .toolbar > .input { @apply h-9 min-w-0 basis-full sm:flex-1 sm:basis-0; }
 
+  /* 历史列表：选中的记录加浅色底 */
+  .history-row.is-picked { @apply bg-primary/5; }
+  tr.history-row.is-picked { @apply bg-primary/5; }
+
   /* htmx 请求进行中：按钮半透明且不可重复点击 */
   .htmx-request.btn, .htmx-request .btn[type='submit'] { @apply pointer-events-none opacity-60; }
 

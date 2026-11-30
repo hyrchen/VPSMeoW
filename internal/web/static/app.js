@@ -234,6 +234,83 @@
   }
   document.addEventListener("change", function (e) { if (e.target.closest(".toolbar")) markFilters(); });
 
+  // ---- 历史列表：多选、单条删除、批量删除、删除筛选结果、每页条数 ----
+  //
+  // 列表容器 .history 内有 .bulk-bar（批量操作栏）与若干 .history-row（每条记录，data-id 为提交的 id）。
+  // 删除成功后服务端触发 history-changed，列表容器重新加载当前页。
+  function syncBulk(box) {
+    var bar = box.querySelector(".bulk-bar");
+    if (!bar) return;
+    var picks = box.querySelectorAll(".bulk-pick");
+    var picked = box.querySelectorAll(".bulk-pick:checked");
+    var all = bar.querySelector(".bulk-all");
+    all.checked = picks.length > 0 && picked.length === picks.length;
+    all.indeterminate = picked.length > 0 && picked.length < picks.length;
+    var on = picked.length > 0;
+    bar.querySelector(".bulk-picked").classList.toggle("hidden", !on);
+    bar.querySelector(".bulk-picked").classList.toggle("inline-flex", on);
+    bar.querySelector(".bulk-count").textContent = "已选 " + picked.length + " 条";
+    var filter = bar.querySelector(".bulk-filter");
+    if (filter) filter.hidden = on;
+    box.querySelectorAll(".history-row").forEach(function (row) {
+      var cb = row.querySelector(".bulk-pick");
+      row.classList.toggle("is-picked", !!(cb && cb.checked));
+    });
+  }
+
+  function postDelete(box, body, confirmText) {
+    if (!confirm(confirmText)) return;
+    var bar = box.querySelector(".bulk-bar");
+    var action = bar ? bar.dataset.action : box.dataset.action;
+    if (window.htmx) {
+      htmx.ajax("POST", action, { values: body, swap: "none", source: box });
+    }
+  }
+
+  document.addEventListener("change", function (e) {
+    var box = e.target.closest(".history");
+    if (!box) return;
+    if (e.target.classList.contains("bulk-all")) {
+      box.querySelectorAll(".bulk-pick").forEach(function (cb) { cb.checked = e.target.checked; });
+    }
+    if (e.target.classList.contains("bulk-all") || e.target.classList.contains("bulk-pick")) syncBulk(box);
+    // 每页条数：回到第 1 页，保留筛选条件。
+    if (e.target.classList.contains("pager-size")) {
+      var s = e.target;
+      var q = new URLSearchParams(s.dataset.query);
+      q.set("size", s.value);
+      var url = s.dataset.path + "?" + q.toString();
+      document.querySelectorAll('.toolbar input[name="size"]').forEach(function (i) { i.value = s.value; });
+      if (window.htmx) htmx.ajax("GET", url, { target: s.dataset.target, swap: "outerHTML" });
+    }
+  });
+
+  document.addEventListener("click", function (e) {
+    var box = e.target.closest(".history");
+    if (!box) return;
+    var row = e.target.closest(".history-row");
+    if (e.target.closest(".row-delete") && row) {
+      postDelete(box, { id: row.dataset.id }, "删除这条记录？");
+      return;
+    }
+    var bar = e.target.closest(".bulk-bar");
+    if (!bar) return;
+    if (e.target.closest(".bulk-clear")) {
+      box.querySelectorAll(".bulk-pick").forEach(function (cb) { cb.checked = false; });
+      syncBulk(box);
+    } else if (e.target.closest(".bulk-delete")) {
+      var ids = Array.from(box.querySelectorAll(".bulk-pick:checked")).map(function (cb) { return cb.value; });
+      if (ids.length) postDelete(box, { id: ids }, "删除选中的 " + ids.length + " 条记录？");
+    } else if (e.target.closest(".bulk-filter")) {
+      var total = e.target.closest(".bulk-filter").dataset.total;
+      if (bar.hasAttribute("data-all")) {
+        postDelete(box, { all: "1" }, "删除全部 " + total + " 条记录？此操作不可撤销。");
+      } else {
+        postDelete(box, { scope: "filter", query: bar.dataset.query }, "删除当前筛选条件下的全部 " + total + " 条记录（不只本页）？");
+      }
+    }
+  });
+
   // ---- 文章历史：按 ID 拉取单条卡片；属于当前筛选分类时插入或替换，不再属于时移除 ----
   function fetchHTML(url) {
     return fetch(url, { headers: { "HX-Request": "true" }, credentials: "same-origin" })
@@ -250,13 +327,20 @@
       var existing = box.querySelector("#" + CSS.escape(el.id));
       if (existing) {
         if (fits) existing.replaceWith(el.cloneNode(true)); else existing.remove();
+        syncBulk(box);
         return;
       }
       if (!fits) return;
+      // 列表原本为空时没有批量操作栏和分页信息，直接重新加载当前页最简单。
+      var list = box.querySelector(".history-items");
+      if (!list || !box.querySelector(".bulk-bar")) {
+        if (window.htmx) htmx.trigger(document.body, "history-changed");
+        return;
+      }
       var node = el.cloneNode(true);
       node.classList.add("flash-new");
-      box.prepend(node);
-      box.querySelectorAll(".empty").forEach(function (x) { x.remove(); });
+      list.prepend(node);
+      syncBulk(box);
     });
     if (window.htmx) htmx.process(document.getElementById("main"));
   }

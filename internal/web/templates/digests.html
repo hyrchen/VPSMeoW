@@ -1,11 +1,12 @@
 {{define "digest-item"}}
-<article class="card mb-4" id="digest-{{.ID}}">
+<article class="history-row card mb-4" id="digest-{{.ID}}" data-id="{{.ID}}">
   <header>
-    <h3 class="flex flex-wrap items-center gap-2">{{fmtFull .CreatedAt}}
+    <h3 class="flex flex-wrap items-center gap-2"><input type="checkbox" class="input bulk-pick" value="{{.ID}}" aria-label="选择这份简报">{{fmtFull .CreatedAt}}
       <span class="badge" data-variant="outline">{{if eq .Trigger "manual"}}手动{{else}}定时{{end}}</span>
       {{if eq .PushStatus "sent"}}<span class="badge" data-variant="success">已推送</span>
       {{else if eq .PushStatus "pending"}}<span class="badge" data-variant="warning" title="{{.PushError}}">待重试</span>
       {{else if eq .PushStatus "dropped"}}<span class="badge" data-variant="secondary" title="{{.PushError}}">已丢弃</span>{{end}}
+      <button type="button" class="btn row-delete ms-auto" data-variant="ghost" data-size="icon-sm" aria-label="删除这份简报" title="删除">{{template "icon" "trash"}}</button>
     </h3>
     <p>{{fmtTime .PeriodStart}} – {{fmtTime .PeriodEnd}} · {{.ItemCount}} 篇文章、{{.StockCount}} 条补货</p>
   </header>
@@ -13,9 +14,13 @@
 </article>
 {{end}}
 
-{{define "digest-rows"}}
-{{range .Digests}}{{template "digest-item" .}}{{end}}
-{{if .Next}}<button class="btn w-full" data-variant="outline" hx-get="/digests?before={{.Next}}" hx-target="this" hx-swap="outerHTML">加载更早的简报</button>{{end}}
+{{define "digest-list"}}
+<div id="digest-list" class="history" hx-get="{{.Pager.URL .Pager.Page}}" hx-trigger="history-changed from:body" hx-swap="outerHTML">
+  {{if .Digests}}{{template "bulk-bar" (dict "Action" "/digests/delete" "Pager" .Pager "Label" "份" "All" true)}}{{end}}
+  {{range .Digests}}{{template "digest-item" .}}{{end}}
+  {{template "pager" (dict "Pager" .Pager "Target" "#digest-list")}}
+  {{if and (not .Digests) (gt .Pager.Page 1)}}<p class="mt-3 text-center text-sm"><a class="text-primary hover:underline" href="{{.Pager.URL 1}}">回到第 1 页</a></p>{{end}}
+</div>
 {{end}}
 
 {{define "digests"}}{{template "head" .}}
@@ -31,8 +36,8 @@
 {{end}}
 {{template "digests-nav" .Tab}}
 {{with .Data}}
-{{template "digest-rows" .}}
-{{if not .Digests}}{{template "empty" (dict "Icon" "sparkles" "Title" "还没有简报" "Desc" (or (and $cfg.AI.Ready "点“立即生成”汇总最近 24 小时的内容。") "先在“接口与生成设置”里配置 AI 接口。") "Href" (or (and (not $cfg.AI.Ready) "/digests/settings") "") "Action" "配置 AI 接口")}}{{end}}
+{{template "digest-list" .}}
+{{if and (not .Digests) (eq .Pager.Page 1)}}{{template "empty" (dict "Icon" "sparkles" "Title" "还没有简报" "Desc" (or (and $cfg.AI.Ready "点“立即生成”汇总最近 24 小时的内容。") "先在“接口与生成设置”里配置 AI 接口。") "Href" (or (and (not $cfg.AI.Ready) "/digests/settings") "") "Action" "配置 AI 接口")}}{{end}}
 {{end}}
 {{template "foot" .}}{{end}}
 
@@ -66,6 +71,7 @@
     <div class="grid gap-5 sm:grid-cols-2">
       <div class="field"><label for="dg-times">生成时间</label><input type="text" id="dg-times" name="times" value="{{join .Digest.Times ", "}}" placeholder="09:00, 21:00"><p>北京时间，多个用逗号分隔。</p></div>
       <div class="field"><label for="dg-max">素材上限（条）</label><input type="number" id="dg-max" name="max_items" min="10" max="500" value="{{.Digest.MaxItems}}"><p>超出时保留最新的，并告诉 AI 省略了多少。</p></div>
+      <div class="field"><label for="dg-keep">简报保存（天）</label><input type="number" id="dg-keep" name="keep_days" min="0" max="365" value="{{.Digest.KeepDays}}"><p>超过这个天数的简报自动清理，0 为永久保存。默认 {{(defaults).Digest.KeepDays}} 天。</p></div>
     </div>
     <div class="field"><label for="dg-prompt">提示词</label><textarea id="dg-prompt" name="prompt" rows="12" class="font-mono text-xs leading-relaxed">{{.Digest.Prompt}}</textarea><p>作为 system 提示词发送，素材作为用户消息附在后面。清空后保存会恢复默认提示词。</p></div>
   </section>

@@ -1,11 +1,11 @@
 package web
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,27 +67,41 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 
 // ---- 简报 ----
 
-const digestPageSize = 10
-
 func (s *Server) digestsPage(w http.ResponseWriter, r *http.Request) {
-	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
-	list, err := s.App.Store.ListDigests(r.Context(), before, digestPageSize)
+	pg, size := pageOf(r)
+	list, total, err := s.App.Store.ListDigests(r.Context(), pg, size)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	var next int64
-	if len(list) == digestPageSize {
-		next = list[len(list)-1].ID
-	}
-	data := map[string]any{"Digests": list, "Next": next, "NextDigest": s.App.NextDigest()}
-	if before > 0 { // “加载更早的简报”
-		s.render(w, "digest-rows", data)
+	data := map[string]any{"Digests": list, "Pager": newPager(r, "/digests", pg, size, total), "NextDigest": s.App.NextDigest()}
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("HX-Replace-Url", r.URL.RequestURI())
+		s.render(w, "digest-list", data)
 		return
 	}
 	s.renderPage(w, r, "digests", page{Title: "简报", Active: "digests", Tab: "history", Data: data})
 }
 
+// digestsDelete 删除选中的简报，或 all=1 时删除全部。简报不参与去重，直接删除。
+func (s *Server) digestsDelete(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	n, err := s.App.Store.DeleteDigests(r.Context(), idsOf(r), r.FormValue("all") == "1")
+	if err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	s.deleted(w, n)
+}
+
+// deleted 返回删除结果，并让列表重新加载当前页（删除后页内条数与总数都变了）。
+func (s *Server) deleted(w http.ResponseWriter, n int) {
+	w.Header().Set("HX-Trigger", "history-changed")
+	s.flash(w, true, fmt.Sprintf("已删除 %d 条", n))
+}
 func (s *Server) digestSettingsPage(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, r, "digest-settings", page{Title: "简报设置", Active: "digests", Tab: "settings", Data: map[string]any{"NextDigest": s.App.NextDigest()}})
 }
@@ -111,49 +125,56 @@ func (s *Server) digestNow(w http.ResponseWriter, r *http.Request) {
 
 func parseItemQuery(r *http.Request) store.ItemQuery {
 	q := r.URL.Query()
-	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
 	view := q.Get("view")
 	if view == "pushed" || view == "matched" { // 旧地址：pushed 即默认；matched 已拆分，按默认处理
 		view = ""
 	}
+	pg, size := pageOf(r)
 	return store.ItemQuery{
 		Source: q.Get("source"), View: view,
-		Q: strings.TrimSpace(q.Get("q")), Before: before, Limit: 30,
+		Q: strings.TrimSpace(q.Get("q")), Page: pg, Limit: size,
 	}
-}
-
-func (s *Server) itemsData(ctx context.Context, q store.ItemQuery) (map[string]any, error) {
-	items, err := s.App.Store.ListItems(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	var next int64
-	if len(items) == q.Limit {
-		next = items[len(items)-1].ID
-	}
-	return map[string]any{"Items": items, "Next": next, "Query": q}, nil
 }
 
 // itemsHistory 文章历史。筛选与翻页由 htmx 请求同一地址，只返回列表片段，
 // 并通过 HX-Replace-Url 同步地址栏，刷新、后退和分享都能得到完整页面。
 func (s *Server) itemsHistory(w http.ResponseWriter, r *http.Request) {
 	q := parseItemQuery(r)
-	data, err := s.itemsData(r.Context(), q)
+	items, total, err := s.App.Store.ListItems(r.Context(), q)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
+	data := map[string]any{"Items": items, "Query": q, "Pager": newPager(r, "/items/history", q.Page, q.Limit, total)}
 	if r.Header.Get("HX-Request") == "true" {
-		if q.Before > 0 {
-			s.render(w, "item-rows", data)
-			return
-		}
-		w.Header().Set("HX-Replace-Url", "/items/history?"+r.URL.RawQuery)
+		w.Header().Set("HX-Replace-Url", r.URL.RequestURI())
 		s.render(w, "item-list", data)
 		return
 	}
 	data["Feeds"] = source.Feeds
 	s.renderPage(w, r, "items-history", page{Title: "文章历史", Active: "items", Tab: "history", Data: data})
+}
+
+// itemsDelete 从文章历史删除：选中的（id），或 scope=filter 时删除当前筛选条件下的全部。
+// 只打删除标记，记录仍用于去重，到保存期限随过期清理一起删除。
+func (s *Server) itemsDelete(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	var n int
+	var err error
+	if r.FormValue("scope") == "filter" {
+		fr := &http.Request{URL: &url.URL{RawQuery: r.FormValue("query")}}
+		n, err = s.App.Store.HideItemsMatching(r.Context(), parseItemQuery(fr))
+	} else {
+		n, err = s.App.Store.HideItems(r.Context(), idsOf(r))
+	}
+	if err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	s.deleted(w, n)
 }
 
 // itemRow 返回单条片段，供 SSE 新事件插入。
@@ -434,40 +455,28 @@ const stockPageSize = 50
 
 func parseStockQuery(r *http.Request) store.StockQuery {
 	q := r.URL.Query()
-	// before 形如“时间戳_序号”（本地事件的序号为负数）。
-	ts, seq, _ := strings.Cut(q.Get("before"), "_")
-	beforeTS, _ := strconv.ParseInt(ts, 10, 64)
-	beforeSeq, _ := strconv.ParseInt(seq, 10, 64)
 	view := q.Get("view")
 	if view == "matched" { // 旧地址（规则覆盖）按未推送处理
 		view = "unpushed"
 	}
+	pg, size := pageOf(r)
 	return store.StockQuery{
 		View: view, Merchant: q.Get("merchant"), Type: q.Get("type"),
-		Q: strings.TrimSpace(q.Get("q")), BeforeTS: beforeTS, BeforeSeq: beforeSeq, Limit: stockPageSize,
+		Q: strings.TrimSpace(q.Get("q")), Page: pg, Limit: size,
 	}
 }
 
-// stockHistory 补货历史：默认只看已推送的，可切换到命中规则的或收到的全部事件，按商家、类型、关键词筛选。
+// stockHistory 补货历史：默认只看已推送的，可切换到未推送、规则外或全部，按商家、类型、关键词筛选。
 func (s *Server) stockHistory(w http.ResponseWriter, r *http.Request) {
 	q := parseStockQuery(r)
-	events, err := s.App.Store.ListStockEvents(r.Context(), q)
+	events, total, err := s.App.Store.ListStockEvents(r.Context(), q)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	var next string
-	if len(events) == q.Limit {
-		last := events[len(events)-1]
-		next = fmt.Sprintf("%d_%d", last.TS.Unix(), last.Seq)
-	}
-	data := map[string]any{"Events": events, "Next": next, "Query": q}
+	data := map[string]any{"Events": events, "Query": q, "Pager": newPager(r, "/stock/history", q.Page, q.Limit, total)}
 	if r.Header.Get("HX-Request") == "true" {
-		if q.BeforeTS > 0 {
-			s.render(w, "stock-rows", data)
-			return
-		}
-		w.Header().Set("HX-Replace-Url", "/stock/history?"+r.URL.RawQuery)
+		w.Header().Set("HX-Replace-Url", r.URL.RequestURI())
 		s.render(w, "stock-list", data)
 		return
 	}
@@ -478,6 +487,28 @@ func (s *Server) stockHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	data["Merchants"] = merchants
 	s.renderPage(w, r, "stock-history", page{Title: "补货历史", Active: "stock", Tab: "history", Data: data})
+}
+
+// stockDelete 从补货历史删除：选中的（id 为事件序号），或 scope=filter 时删除当前筛选条件下的全部。
+// 只打删除标记，记录仍用于冷却判断，到保存期限随过期清理一起删除。
+func (s *Server) stockDelete(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	var n int
+	var err error
+	if r.FormValue("scope") == "filter" {
+		fr := &http.Request{URL: &url.URL{RawQuery: r.FormValue("query")}}
+		n, err = s.App.Store.HideStockEventsMatching(r.Context(), parseStockQuery(fr))
+	} else {
+		n, err = s.App.Store.HideStockEvents(r.Context(), idsOf(r))
+	}
+	if err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	s.deleted(w, n)
 }
 
 // ---- 规则开关与删除（文章、补货共用） ----
@@ -682,6 +713,7 @@ func applySettings(cfg *config.Config, section string, r *http.Request) error {
 		}
 		cfg.Digest.Push = checked(r, "push")
 		cfg.Digest.MaxItems = pi("max_items")
+		cfg.Digest.KeepDays = pi("keep_days")
 		cfg.Digest.Prompt = strings.TrimSpace(r.FormValue("prompt"))
 		if cfg.Digest.Prompt == "" {
 			cfg.Digest.Prompt = config.DefaultDigestPrompt // 清空即恢复默认
@@ -691,6 +723,7 @@ func applySettings(cfg *config.Config, section string, r *http.Request) error {
 		cfg.Stock.NotifyNewMerchants = checked(r, "notify_new_merchants")
 		cfg.Stock.CooldownMin = pi("cooldown_min")
 		cfg.Stock.StaleMin = pi("stale_min")
+		cfg.Stock.KeepDays = pi("keep_days")
 	case "feeds":
 		// 三个来源的开关与轮询间隔放在同一张表单里。
 		for _, id := range config.FeedIDs {
@@ -699,6 +732,7 @@ func applySettings(cfg *config.Config, section string, r *http.Request) error {
 			f.IntervalSec = pi(id + "_interval")
 			cfg.Feeds[id] = f
 		}
+		cfg.ItemKeepDays = pi("keep_days")
 	default:
 		return errUnknownSection
 	}

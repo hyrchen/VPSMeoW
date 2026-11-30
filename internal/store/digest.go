@@ -65,31 +65,51 @@ func (s *Store) UpdateDigestPush(ctx context.Context, id int64, status, pushErr 
 	return err
 }
 
-func (s *Store) ListDigests(ctx context.Context, before int64, limit int) ([]*Digest, error) {
-	q := `SELECT ` + digestCols + ` FROM digests`
-	args := []any{}
-	if before > 0 {
-		q += ` WHERE id < ?`
-		args = append(args, before)
+// ListDigests 分页返回简报（按 id 倒序），以及总数。page 从 1 开始。
+func (s *Store) ListDigests(ctx context.Context, page, limit int) ([]*Digest, int, error) {
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM digests`).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("统计简报失败: %w", err)
 	}
-	q += ` ORDER BY id DESC LIMIT ?`
-	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	l, offset := pageArgs(page, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+digestCols+` FROM digests ORDER BY id DESC LIMIT ? OFFSET ?`, l, offset)
 	if err != nil {
-		return nil, fmt.Errorf("查询汇总失败: %w", err)
+		return nil, 0, fmt.Errorf("查询汇总失败: %w", err)
 	}
 	defer rows.Close()
 	var out []*Digest
 	for rows.Next() {
 		d, err := scanDigest(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, d)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
 
+// DeleteDigests 删除指定简报。简报不参与去重，直接删除；all 为 true 时删除全部。返回实际删除的条数。
+func (s *Store) DeleteDigests(ctx context.Context, ids []int64, all bool) (int, error) {
+	var res sql.Result
+	var err error
+	switch {
+	case all:
+		res, err = s.db.ExecContext(ctx, `DELETE FROM digests`)
+	case len(ids) == 0:
+		return 0, nil
+	default:
+		args := make([]any, len(ids))
+		for i, id := range ids {
+			args[i] = id
+		}
+		res, err = s.db.ExecContext(ctx, `DELETE FROM digests WHERE id IN (`+placeholders(len(ids))+`)`, args...)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("删除简报失败: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
 func (s *Store) LatestDigest(ctx context.Context) (*Digest, error) {
 	d, err := scanDigest(s.db.QueryRowContext(ctx, `SELECT `+digestCols+` FROM digests ORDER BY id DESC LIMIT 1`))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -101,14 +121,14 @@ func (s *Store) LatestDigest(ctx context.Context) (*Digest, error) {
 // ItemsBetween 返回 (from, to] 内抓取到的命中文章（按发布时间正序），用作汇总素材。
 // 区间左开右闭：上次汇总的截止时间作为下次的起点，同一秒内的内容不会被重复或遗漏。
 func (s *Store) ItemsBetween(ctx context.Context, from, to time.Time) ([]*Item, error) {
-	return s.queryItems(ctx, `SELECT `+itemCols+` FROM items WHERE status = ? AND fetched > ? AND fetched <= ? ORDER BY published, id`,
+	return s.queryItems(ctx, `SELECT `+itemCols+` FROM items WHERE status = ? AND deleted = 0 AND fetched > ? AND fetched <= ? ORDER BY published, id`,
 		StatusMatched, from.Unix(), to.Unix())
 }
 
 // StockBetween 返回 (from, to] 内写入本地的库存事件（按 seq 正序）。
 // 按写入时间而非事件时间取，断线续传补拉到的旧事件也会进入下一次汇总。
 func (s *Store) StockBetween(ctx context.Context, from, to time.Time) ([]*StockEvent, error) {
-	return s.queryStock(ctx, `SELECT `+stockCols+` FROM stock_events WHERE received > ? AND received <= ? ORDER BY ts, seq`, from.Unix(), to.Unix())
+	return s.queryStock(ctx, `SELECT `+stockCols+` FROM stock_events WHERE deleted = 0 AND received > ? AND received <= ? ORDER BY ts, seq`, from.Unix(), to.Unix())
 }
 
 // PendingDigests 返回待重试推送的汇总，按 id 正序。
