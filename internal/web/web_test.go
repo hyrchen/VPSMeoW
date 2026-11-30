@@ -138,6 +138,12 @@ func TestPagesRender(t *testing.T) {
 	if !strings.Contains(hist, "LAX.Pro") || strings.Contains(hist, "HKG.Lite") {
 		t.Error("补货历史默认只显示已推送的")
 	}
+	// 未推送：规则涉及但没推出去的（HKG.Lite 售罄不推送），不含已推送的 LAX.Pro；旧地址 view=matched 同样处理。
+	for _, v := range []string{"unpushed", "matched"} {
+		if u := get("/stock/history?view=" + v); !strings.Contains(u, "HKG.Lite") || strings.Contains(u, "LAX.Pro") {
+			t.Errorf("view=%s 应只显示未推送的 HKG.Lite", v)
+		}
+	}
 	if all := get("/stock/history?view=all&type=soldout"); !strings.Contains(all, "HKG.Lite") || strings.Contains(all, "LAX.Pro") {
 		t.Error("筛选全部事件里的售罄应只显示 HKG.Lite")
 	}
