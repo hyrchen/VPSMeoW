@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · VPSMeoW</title>
 <link rel="icon" href="{{asset "favicon.svg"}}" type="image/svg+xml">
+{{/* 站内导航由 app.js 接管（只替换 main），htmx 不缓存整页快照，后退到 htmx 记录的地址时整页刷新。 */}}
+<meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
 {{template "theme-boot"}}
 <link rel="stylesheet" href="{{asset "app.css"}}">
 <script src="{{asset "vendor/basecoat.min.js"}}" defer></script>
@@ -48,7 +50,7 @@
 </header>
 {{template "dialogs" .}}
 <ol id="toaster" class="toaster" role="list" aria-label="通知"></ol>
-<main class="mx-auto max-w-6xl px-4 pt-6 pb-16 sm:px-6">
+<main id="main" class="mx-auto max-w-6xl px-4 pt-6 pb-16 sm:px-6" data-active="{{.Active}}">
 {{end}}
 
 {{define "foot"}}

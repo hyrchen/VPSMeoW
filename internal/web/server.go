@@ -116,6 +116,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /stock", auth(s.stockRulesPage))
 	mux.Handle("GET /stock/history", auth(s.stockHistory))
 	mux.Handle("GET /stock/rules/{id}", auth(s.stockRuleForm))
+	mux.Handle("GET /stock/catalog", auth(s.stockCatalog))
 	mux.Handle("POST /stock/rules/{id}", auth(s.stockRuleSave))
 	mux.Handle("POST /stock/refresh", auth(s.stockRefresh))
 
@@ -135,7 +136,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET "+from, http.RedirectHandler(to, http.StatusMovedPermanently))
 	}
 	mux.Handle("GET /stock/m/{id}", http.RedirectHandler("/stock/rules/new", http.StatusMovedPermanently))
-	return securityHeaders(mux)
+	return securityHeaders(gzipHTML(mux))
 }
 
 func securityHeaders(h http.Handler) http.Handler {
@@ -449,6 +450,14 @@ func (s *Server) flash(w http.ResponseWriter, ok bool, msg string) {
 	s.render(w, "flash", map[string]any{"OK": ok, "Msg": msg})
 }
 
+// lineLabel：部分商家的产品线只是内部编号（如 "28"、"pr"），对人无意义，不展示。
+func lineLabel(line string) string {
+	if len([]rune(line)) <= 4 {
+		return ""
+	}
+	return line
+}
+
 var funcs = template.FuncMap{
 	"fmtTime": func(t time.Time) string {
 		if t.IsZero() {
@@ -608,12 +617,7 @@ var funcs = template.FuncMap{
 		return *p
 	},
 	// lineLabel：部分商家的产品线只是内部编号（如 "28"、"pr"），对人无意义，不展示。
-	"lineLabel": func(line string) string {
-		if len([]rune(line)) <= 4 {
-			return ""
-		}
-		return line
-	},
+	"lineLabel": lineLabel,
 	// dict 构造模板参数：dict "K1" v1 "K2" v2。
 	"dict": func(kv ...any) map[string]any {
 		m := make(map[string]any, len(kv)/2)

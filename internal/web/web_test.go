@@ -115,10 +115,21 @@ func TestPagesRender(t *testing.T) {
 		t.Error("补货规则页应列出规则与补货设置，不再有商家卡片墙")
 	}
 	form := get("/stock/rules/s2")
-	for _, want := range []string{"BandwagonHost", "LAX.Pro", "$12.5/月", "gone:9", "目录里已找不到"} {
+	for _, want := range []string{"BandwagonHost", "gone:9", "目录里已找不到", `data-catalog="/stock/catalog"`} {
 		if !strings.Contains(form, want) {
 			t.Errorf("补货规则表单缺少 %q", want)
 		}
+	}
+	if strings.Contains(form, "LAX.Pro") {
+		t.Error("套餐列表应由前端按需渲染，不应出现在页面里")
+	}
+	// 套餐目录 JSON：按商家分组，字段顺序固定。
+	var catalog map[string][][]any
+	if err := json.Unmarshal([]byte(get("/stock/catalog")), &catalog); err != nil {
+		t.Fatalf("套餐目录不是合法 JSON: %v", err)
+	}
+	if rows := catalog["dmit"]; len(rows) != 2 || rows[1][1] != "LAX.Pro" || rows[1][4] != "$12.5/月" || rows[1][6] != float64(1) {
+		t.Errorf("套餐目录内容错误: %v", catalog["dmit"])
 	}
 	hist := get("/stock/history")
 	if !strings.Contains(hist, "LAX.Pro") || strings.Contains(hist, "HKG.Lite") {

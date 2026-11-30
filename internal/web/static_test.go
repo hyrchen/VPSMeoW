@@ -47,3 +47,33 @@ func TestStaticGzip(t *testing.T) {
 		t.Errorf("不存在的文件应 404，得到 %d", w.Code)
 	}
 }
+
+// 动态页面：支持 gzip 时压缩 HTML，解压后内容完整；204 跳转等无正文响应不压缩。
+func TestHTMLGzip(t *testing.T) {
+	s := newTestServer(t)
+	h := s.Handler()
+	req := httptest.NewRequest(http.MethodGet, "/setup", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("初始化页应 gzip 压缩: %d %v", w.Code, w.Header())
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(w.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(zr)
+	if !strings.Contains(string(body), "</html>") {
+		t.Error("解压后页面不完整")
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	req.Header.Set("HX-Request", "true")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent || w.Header().Get("Content-Encoding") != "" {
+		t.Errorf("未登录的 htmx 请求应 204 跳转且不压缩: %d %v", w.Code, w.Header())
+	}
+}

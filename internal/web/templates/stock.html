@@ -88,32 +88,23 @@
         <label class="flex items-center gap-2 text-sm"><input type="checkbox" class="input picker-instock">只看有货</label>
         <span class="picker-count text-sm font-medium text-primary" aria-live="polite"></span>
       </div>
-      <div class="picker-list max-h-[60vh] overflow-y-auto overscroll-contain rounded-lg border">
+      <div class="picker-list max-h-[60vh] overflow-y-auto overscroll-contain rounded-lg border" data-picked="{{.Picked}}" data-catalog="/stock/catalog">
       {{range .Tree}}{{$whole := inList .ID $r.Merchants}}
         <details class="pm group/pm border-b last:border-b-0" data-merchant="{{.ID}}">
           <summary class="sticky top-0 z-10 flex w-full items-center gap-3 bg-card px-3 py-2.5 hover:bg-muted/50 group-[.has-pick]/pm:bg-primary/5">
             <input type="checkbox" class="input pm-check" name="merchants" value="{{.ID}}" {{if $whole}}checked{{end}} aria-label="整家：{{.Name}}">
-            <span class="font-medium">{{.Name}}</span>
+            <span class="pm-name font-medium">{{.Name}}</span>
             <span class="pm-picked badge empty:hidden" data-variant="primary"></span>
             <span class="ms-auto text-xs text-muted-foreground tabular-nums max-sm:hidden"><span class="{{if .InStockNow}}text-success{{end}}">{{.InStockNow}}</span> / {{len .Items}} 有货</span>
             <span class="text-muted-foreground transition-transform group-open/pm:rotate-180">{{template "icon" "chevron-down"}}</span>
           </summary>
-          <ul class="pb-1">
-          {{range .Items}}
-            <li data-q="{{.Name}} {{.Line}} {{.SpecText}}" {{if .InStock}}data-instock{{end}}>
-              <label class="grid cursor-pointer grid-cols-[auto_1fr_auto_auto] items-center gap-x-3 gap-y-0.5 py-2 ps-9 pe-3 text-sm hover:bg-muted/50 sm:grid-cols-[auto_minmax(0,1fr)_14rem_6rem_3.5rem]">
-                <input type="checkbox" class="input pp-check max-sm:row-span-2" name="products" value="{{.ID}}" {{if or $whole (inList .ID $r.Products)}}checked{{end}} {{if $whole}}disabled{{end}}>
-                <span class="min-w-0 max-sm:col-span-3">{{.Name}}{{with lineLabel .Line}} <span class="text-xs text-muted-foreground">{{.}}</span>{{end}}</span>
-                <span class="truncate text-xs text-muted-foreground">{{.SpecText}}</span>
-                <span class="text-end text-xs tabular-nums">{{.PriceText}}</span>
-                <span class="justify-self-end">{{template "product-status" .}}</span>
-              </label>
-            </li>
-          {{end}}
-          </ul>
+          {{/* 套餐行由 app.js 在展开时按目录 JSON 渲染。 */}}
+          <ul class="pb-1"></ul>
         </details>
       {{end}}
       </div>
+      {{/* 已勾选的单款套餐：由 app.js 同步成隐藏字段随表单提交（未展开的商家没有复选框）。 */}}
+      <div class="picker-hidden" hidden></div>
     </section>
     {{else}}
     <section>{{template "empty" (dict "Icon" "package" "Title" "商家目录还没有获取到" "Desc" "目录每 30 分钟自动更新，也可以在补货规则页底部的“补货设置”里点“立即更新”。")}}</section>

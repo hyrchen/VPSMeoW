@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -269,16 +270,45 @@ func (s *Server) stockRuleForm(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var missing []string
+	picked := []string{}
 	for _, p := range rule.Products {
-		if !known[p] {
+		if known[p] {
+			picked = append(picked, p)
+		} else {
 			missing = append(missing, p)
 		}
 	}
-	data := map[string]any{"Rule": rule, "New": id == "new", "Tree": tree, "Missing": missing}
+	// 套餐列表不在页面里渲染（两千多款、HTML 近 2MB），由前端从 /stock/catalog 取 JSON 按需展开；
+	// Picked 为目录里仍存在的已选套餐，交给前端维护选择状态。
+	pickedJSON, _ := json.Marshal(picked)
+	data := map[string]any{"Rule": rule, "New": id == "new", "Tree": tree, "Missing": missing, "Picked": string(pickedJSON)}
 	if cat := s.App.CatalogSnapshot(); cat != nil {
 		data["FetchedAt"] = cat.FetchedAt
 	}
 	s.renderPage(w, r, "stock-rule-form", page{Title: "补货规则", Active: "stock", Tab: "rules", Data: data})
+}
+
+// stockCatalog 以紧凑 JSON 返回全部套餐，供补货规则编辑页按需渲染。
+// 格式：{"商家ID": [[ID, 名称, 产品线, 配置, 价格, 状态, 有货(0/1)], ...]}，套餐按名称排序。
+// 有货状态会随实时事件变化，不做缓存；响应经 gzip 后约百 KB。
+func (s *Server) stockCatalog(w http.ResponseWriter, r *http.Request) {
+	out := map[string][][]any{}
+	for _, m := range s.App.CatalogTree() {
+		rows := make([][]any, 0, len(m.Items))
+		for _, p := range m.Items {
+			in := 0
+			if p.InStock {
+				in = 1
+			}
+			rows = append(rows, []any{p.ID, p.Name, lineLabel(p.Line), p.SpecText, p.PriceText(), p.Status, in})
+		}
+		out[m.ID] = rows
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(w).Encode(out); err != nil {
+		s.App.Log("error", "web", "输出套餐目录失败："+err.Error())
+	}
 }
 
 func (s *Server) stockRuleSave(w http.ResponseWriter, r *http.Request) {

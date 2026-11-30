@@ -73,6 +73,15 @@
   /* htmx 请求进行中：按钮半透明且不可重复点击 */
   .htmx-request.btn, .htmx-request .btn[type='submit'] { @apply pointer-events-none opacity-60; }
 
+  /* 站内导航超过 120ms 未完成时，顶部显示进度条，内容区略微变淡 */
+  html.nav-loading body::before {
+    content: ""; position: fixed; inset: 0 0 auto 0; z-index: 60; height: 2px;
+    background: var(--color-primary); transform-origin: left; animation: nav-progress 8s cubic-bezier(0.1, 0.7, 0.2, 1) forwards;
+  }
+  html.nav-loading #main { opacity: 0.6; transition: opacity 150ms; }
+  @keyframes nav-progress { from { transform: scaleX(0.1); } to { transform: scaleX(0.95); } }
+  @media (prefers-reduced-motion: reduce) { html.nav-loading body::before { animation: none; transform: scaleX(0.6); } }
+
   /* 新插入的文章短暂高亮 */
   .flash-new { animation: flash-new 2.4s ease-out; }
   @keyframes flash-new { from { background-color: color-mix(in oklab, var(--color-primary) 12%, transparent); } }
