@@ -1,7 +1,7 @@
 <div align="center">
   <img src="internal/web/static/favicon.svg" alt="VPSMeoW Logo" width="120" />
   <h1>VPSMeoW</h1>
-  <p>监控 VPS 补货、商家公告与博主文章，推送到 MeoW，并由 AI 定时整理成选购简报</p>
+  <p>监控 VPS 补货、NodeSeek 论坛新帖与博主文章，筛选后推送到 MeoW，并由 AI 定时生成简报</p>
 </div>
 
 <p align="center">
