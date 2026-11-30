@@ -185,20 +185,61 @@
   });
 
   // ---- 深浅色：localStorage.theme 为 light / dark，缺省跟随系统 ----
+  //
+  // 切换交给 theme-liquid.js 做液体揭示动画（新主题从按钮处流下并涨满视口后提交）；它自己会在
+  // 浏览器不支持 SVG 裁剪或系统要求减少动态效果时直接提交。这里只负责偏好存储、aria-pressed
+  // 和真正应用 html.dark，业务状态与布局都不动。
   var media = window.matchMedia("(prefers-color-scheme: dark)");
-  function applyTheme() {
-    var t = localStorage.getItem("theme") || "system";
-    var dark = t === "dark" || (t === "system" && media.matches);
-    document.documentElement.classList.toggle("dark", dark);
+  var liquid = window.liquidTheme;
+  function themePref() {
+    try { return localStorage.getItem("theme") || "system"; } catch (err) { return "system"; }
+  }
+  function prefDark(t) { return t === "dark" || (t === "system" && media.matches); }
+  function markTheme(t) {
     document.querySelectorAll("[data-theme-set]").forEach(function (el) {
       el.setAttribute("aria-pressed", el.dataset.themeSet === t ? "true" : "false");
     });
   }
+  function applyTheme() {
+    var t = themePref();
+    if (liquid) liquid.finish(); // 有切换正在进行时先收尾，避免系统偏好变化与动画打架
+    document.documentElement.classList.toggle("dark", prefDark(t));
+    markTheme(t);
+  }
+  function commitTheme(dark) { document.documentElement.classList.toggle("dark", dark); }
+  // 减少动态效果或不支持 SVG 裁剪时是瞬时切换，没有任何过程可看，这里补一点轻量反馈：
+  // 按钮回弹一下，并用 aria-live 播报结果（不加动画浮层，免得又引入动效）。
+  var themeLive = null;
+  function announceTheme(text) {
+    if (!themeLive) {
+      themeLive = document.createElement("span");
+      themeLive.setAttribute("aria-live", "polite");
+      themeLive.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap";
+      document.body.appendChild(themeLive);
+    }
+    themeLive.textContent = text;
+  }
+  function themeTap(el, dark) {
+    if (el && el.animate) {
+      try {
+        el.animate([{ transform: "scale(0.92)" }, { transform: "scale(1)" }], { duration: 140, easing: "ease-out" });
+      } catch (err) { /* 不支持 Web Animations 时只保留播报 */ }
+    }
+    announceTheme("已切换到" + (dark ? "深色" : "浅色") + "主题");
+  }
   document.addEventListener("click", function (e) {
     var el = e.target.closest("[data-theme-set]");
     if (!el) return;
-    if (el.dataset.themeSet === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", el.dataset.themeSet);
-    applyTheme();
+    var t = el.dataset.themeSet;
+    try {
+      if (t === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", t);
+    } catch (err) { /* 隐私模式写不进去时，本次选择照样生效 */ }
+    markTheme(t);
+    var target = prefDark(t);
+    var how = "instant";
+    if (liquid) how = liquid.switchTo(target, el, commitTheme);
+    else commitTheme(target);
+    if (how === "instant") themeTap(el, target);
   });
   media.addEventListener("change", applyTheme);
   applyTheme();
