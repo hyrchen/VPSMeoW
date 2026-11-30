@@ -212,7 +212,6 @@
         <div class="field">
           <label for="a-token">初始化令牌</label>
           <input type="text" id="a-token" name="token" autocomplete="off" required value="{{.Token}}" spellcheck="false" class="font-mono">
-          <p>启动时打印在日志里：<code class="font-mono text-xs">docker logs vpsmeow 2>&1 | grep setup_token</code>（容器名按你启动时的 <code class="font-mono text-xs">--name</code> 或 compose 里的 <code class="font-mono text-xs">container_name</code>，README 与 compose.yaml 用的都是 vpsmeow）</p>
         </div>
         {{end}}
         <div class="field"><label for="a-user">用户名</label><input type="text" id="a-user" name="username" autocomplete="username" required value="{{.Username}}" autofocus></div>

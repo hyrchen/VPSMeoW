@@ -69,7 +69,7 @@ docker compose up -d
 docker logs vpsmeow 2>&1 | grep setup_token
 ```
 
-令牌每次启动重新生成，账号创建后不再需要。全部配置保存在 `/data/vpsmeow.db`，无需任何环境变量。
+容器名按你启动时的 `--name` 或 compose 里的 `container_name`，本文与 `compose.yaml` 用的都是 `vpsmeow`；如果你自己改了名，把命令里的 `vpsmeow` 换成你的容器名。令牌每次启动重新生成，账号创建后不再需要。全部配置保存在 `/data/vpsmeow.db`，无需任何环境变量。
 
 ## 📖 使用说明
 
