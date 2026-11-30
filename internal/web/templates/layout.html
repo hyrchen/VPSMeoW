@@ -57,7 +57,9 @@
   </div>
 </header>
 {{template "dialogs" .}}
-<ol id="toaster" class="toaster" role="list" aria-label="通知"></ol>
+{{/* 通知容器用 popover 放进 top layer：模态弹框打开时普通定位的 toast 会被 ::backdrop 盖住。
+     popover 的 UA 样式会加边框、背景、overflow:auto 和 top:0，这里按 .toaster 原本的定位覆盖回去。 */}}
+<ol id="toaster" class="toaster" role="list" aria-label="通知" popover="manual" style="top:auto;border:0;background:transparent;overflow:visible"></ol>
 <main id="main" class="mx-auto max-w-6xl px-4 pt-6 pb-16 sm:px-6" data-active="{{.Active}}">
 {{end}}
 
@@ -92,7 +94,7 @@
 
 {{/* 用户菜单里的两个弹框：推送设置与修改账号密码。 */}}
 {{define "dialogs"}}
-<dialog id="dlg-push" class="dialog w-full sm:max-w-lg" aria-labelledby="dlg-push-title" aria-describedby="dlg-push-desc">
+<dialog id="dlg-push" class="dialog w-full sm:max-w-lg" aria-labelledby="dlg-push-title" aria-describedby="dlg-push-desc" data-keep-open>
   <div>
     <header>
       <h2 id="dlg-push-title">推送设置</h2>

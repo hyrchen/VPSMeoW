@@ -3,43 +3,23 @@
   "use strict";
 
   // ---- 提示：服务端返回 <span data-flash="success|error">文字</span>，转成 Basecoat toast ----
+  //
+  // 模态弹框在浏览器的 top layer 里，普通定位的 toaster 会被它的 ::backdrop 盖住，弹框开着的
+  // 时候提示等于看不见。所以 toaster 用 popover（top layer）承载，每次提示前重新 showPopover
+  // 一次，让它排在当前所有弹框之上；不支持 popover 的浏览器退回原来的普通定位。
+  function raiseToaster(t) {
+    if (!t.showPopover || !t.hasAttribute("popover")) return;
+    try {
+      if (t.matches(":popover-open")) t.hidePopover();
+      t.showPopover();
+    } catch (err) { /* popover 不可用时保持普通定位 */ }
+  }
   function toast(category, title) {
     var t = document.getElementById("toaster");
-    if (t && t.toast) t.toast({ category: category, title: title, duration: category === "error" ? 6000 : 3000 });
+    if (!t || !t.toast) return;
+    raiseToaster(t);
+    t.toast({ category: category, title: title, duration: category === "error" ? 6000 : 3000 });
   }
-
-  // 模态弹框的 ::backdrop 盖在页面上，toast 在框里等于看不见（保存失败、测试推送失败这类
-  // 最需要读的反馈全丢）。弹框还开着时把同一条提示写进弹框内部，关掉后再走 toast。
-  function inlineNote(dialog, category, text) {
-    var box = dialog.querySelector("[data-note]");
-    if (!box) {
-      box = document.createElement("div");
-      box.setAttribute("data-note", "");
-      box.appendChild(document.createElement("section"));
-      var footer = dialog.querySelector("footer");
-      if (footer) footer.parentNode.insertBefore(box, footer); else dialog.appendChild(box);
-      dialog.addEventListener("close", function () { box.remove(); }, { once: true });
-    }
-    var color = category === "error" ? "var(--color-destructive)" : "var(--color-success)";
-    box.setAttribute("role", category === "error" ? "alert" : "status");
-    // 底色用状态色的淡染，文字在与前景色混一点保证对比度（纯状态色压在同色淡底上不够 4.5:1）。
-    box.style.cssText = "margin:0;padding:8px 12px;border-radius:8px;font-size:14px;line-height:1.5;" +
-      "overflow-wrap:anywhere;background:rgba(128,128,128,.12);" +
-      "background:color-mix(in oklab," + color + " 12%,transparent);" +
-      "color:var(--color-foreground);color:color-mix(in oklab," + color + " 72%,var(--color-foreground))";
-    box.firstChild.textContent = text;
-  }
-  function notify(category, text) {
-    var dlg = document.querySelector("dialog[open]");
-    if (dlg) inlineNote(dlg, category, text); else toast(category, text);
-  }
-  // 每次新的请求先清掉上一次的提示，避免旧消息留在弹框里。
-  document.addEventListener("htmx:beforeRequest", function (e) {
-    var dlg = e.detail.elt && e.detail.elt.closest && e.detail.elt.closest("dialog[open]");
-    if (!dlg) return;
-    var old = dlg.querySelector("[data-note]");
-    if (old) old.remove();
-  });
 
   document.addEventListener("htmx:afterRequest", function (e) {
     var xhr = e.detail.xhr;
@@ -50,23 +30,24 @@
     if (m) {
       var box = document.createElement("div");
       box.innerHTML = m[2];
-      // 保存成功后关闭所在弹框、标记设置表单为已保存。
+      // 保存成功后关闭所在弹框、标记设置表单为已保存；带 data-keep-open 的弹框保持打开，
+      // 结果用 toast 告知，用户自己关。
       if (m[1] === "success") {
         var dlg = e.detail.elt.closest && (e.detail.elt.closest("dialog") || (e.detail.elt.form && e.detail.elt.form.closest("dialog")));
         var form = e.detail.elt.closest && e.detail.elt.closest("form");
-        if (dlg && form && e.detail.elt === form) {
+        if (dlg && form && e.detail.elt === form && !dlg.hasAttribute("data-keep-open")) {
           dlg.close();
           dlg.querySelectorAll('input[type="password"]').forEach(function (i) { i.value = ""; });
         }
       }
-      notify(m[1], box.textContent); // 弹框已关时走 toast，仍开着就写进框内
+      toast(m[1], box.textContent);
     } else if (xhr.status >= 400) {
       // 按状态码判断：保存后的 HX-Redirect 由站内导航接管（取消了 htmx 的后续处理），
       // 此时 htmx 不会把请求标记为成功，不能用 e.detail.successful。
-      notify("error", xhr.status === 404 ? "内容不存在或已被删除" : "请求失败（HTTP " + xhr.status + "）");
+      toast("error", xhr.status === 404 ? "内容不存在或已被删除" : "请求失败（HTTP " + xhr.status + "）");
     }
   });
-  document.addEventListener("htmx:sendError", function () { notify("error", "网络错误，请检查连接"); });
+  document.addEventListener("htmx:sendError", function () { toast("error", "网络错误，请检查连接"); });
 
   // ---- 站内导航：链接悬停 / 按下时预取，点击后只替换 <main>，不重新加载样式与脚本 ----
   //
