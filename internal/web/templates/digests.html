@@ -54,7 +54,7 @@
   <div class="sm:max-w-xl">
     <header>
       <h2 id="dlg-digest-now-title">立即生成简报</h2>
-      <p id="dlg-digest-now-desc">汇总最近一段时间的内容。不推送，也不影响定时简报；生成后可以在卡片上推送。</p>
+      <p id="dlg-digest-now-desc">汇总最近一段时间的内容，不影响定时简报。需要的话可以直接推送到 MeoW，之后也能在卡片上再推送。</p>
     </header>
     <section class="-mx-6 min-h-0 overflow-y-auto px-6">
       <form id="form-digest-now" class="form grid min-w-0 gap-5 [&_.field]:min-w-0" hx-post="/digests/now" hx-swap="none" data-busy="正在生成简报，稍候…" hx-disabled-elt="#btn-dn-go, #btn-dn-preview">
@@ -68,6 +68,13 @@
         <div class="grid gap-5 sm:grid-cols-2">
           <div class="field"><label for="dn-articles">文章上限（篇）</label><input type="number" id="dn-articles" name="max_articles" min="0" max="500" value="{{.MaxArticles}}" data-default="{{.MaxArticles}}"><p>0 为不取文章。</p></div>
           <div class="field"><label for="dn-stocks">补货上限（个套餐）</label><input type="number" id="dn-stocks" name="max_stocks" min="0" max="500" value="{{.MaxStocks}}" data-default="{{.MaxStocks}}"><p>0 为不取补货。</p></div>
+        </div>
+        <div class="flex items-center justify-between gap-4 text-sm">
+          <span class="grid gap-0.5">
+            <span class="font-medium">生成后推送到 MeoW</span>
+            <span class="text-muted-foreground">{{if $cfg.Meow.Nickname}}不勾也可以生成好之后再在卡片上推送{{else}}还没有填写 MeoW 昵称，先在右上角账号菜单的“推送设置”里填{{end}}</span>
+          </span>
+          <input type="checkbox" role="switch" class="input" name="push" aria-label="生成后推送到 MeoW" {{if not $cfg.Meow.Nickname}}disabled{{end}}>
         </div>
         <p class="text-xs text-muted-foreground">默认值来自“接口与生成设置 → 素材选取”，这里的修改只用于本次生成。</p>
         {{if not $cfg.AI.Ready}}<p class="text-sm text-destructive">AI 接口未配置，只能预览素材。<a class="underline" href="/digests/settings">去配置</a></p>{{end}}

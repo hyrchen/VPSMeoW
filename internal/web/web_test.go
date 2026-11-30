@@ -389,3 +389,49 @@ func TestDigestHTML(t *testing.T) {
 		t.Errorf("转义或链接边界错误:\n%s", got)
 	}
 }
+
+// 立即生成时勾了"推送到 MeoW"，生成完直接推送并如实汇报结果。
+func TestDigestNowPush(t *testing.T) {
+	s, _, hx := testSession(t)
+	ctx := context.Background()
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"model":"m-1","choices":[{"message":{"content":"今日无好价"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`))
+	}))
+	defer aiSrv.Close()
+	var pushed int
+	meowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pushed++
+		w.Write([]byte(`{"status":200,"msg":"ok"}`))
+	}))
+	defer meowSrv.Close()
+
+	s.App.Meow.Base = meowSrv.URL
+	cfg := s.App.Config().Clone()
+	cfg.AI = config.AI{Enabled: true, BaseURL: aiSrv.URL, APIKey: "k", Model: "m", TimeoutSec: 10}
+	cfg.Meow.Nickname = "tester"
+	if err := s.App.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(-5 * time.Second) // 汇总截止到上一整秒，留出余量
+	if _, err := s.App.Store.InsertItem(ctx, &store.Item{Source: config.GWVPS, GUID: "push-1", Title: "DMIT 补货",
+		Link: "https://x/1", Published: now, Fetched: now, Status: store.StatusMatched, PushStatus: store.PushNone}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := url.Values{"mode": {"manual"}, "manual_hours": {"24"}, "max_articles": {"10"}, "max_stocks": {"0"}, "push": {"on"}}
+	if w := hx("/digests/now", body); !strings.Contains(w.Body.String(), "已生成并推送到 MeoW") {
+		t.Fatalf("勾选推送后应直接推送: %s", w.Body.String())
+	}
+	if pushed != 1 {
+		t.Errorf("应推送一次，实际 %d", pushed)
+	}
+
+	// 不勾选时仍然只生成、不推送。
+	body.Del("push")
+	if w := hx("/digests/now", body); !strings.Contains(w.Body.String(), "已生成，未推送") {
+		t.Fatalf("不勾选推送时不应推送: %s", w.Body.String())
+	}
+	if pushed != 1 {
+		t.Errorf("不勾选时不应再推送，实际 %d", pushed)
+	}
+}

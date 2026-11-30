@@ -132,13 +132,15 @@ func (s *Server) digestOptions(r *http.Request) (app.DigestOptions, error) {
 	o.Hours = opt(hoursField, o.Hours)
 	o.MaxArticles = opt("max_articles", o.MaxArticles)
 	o.MaxStocks = opt("max_stocks", o.MaxStocks)
+	o.Push = checked(r, "push")
 	if len(errs) > 0 {
 		return o, errs[0]
 	}
 	return o, o.Validate()
 }
 
-// digestNow 立即生成一次汇总：按弹框里选的时间范围与条数，不推送，也不影响定时简报的区间。
+// digestNow 立即生成一次汇总：按弹框里选的时间范围与条数，不影响定时简报的区间；
+// 勾了“生成后推送”时生成完立即推到 MeoW。
 func (s *Server) digestNow(w http.ResponseWriter, r *http.Request) {
 	o, err := s.digestOptions(r)
 	if err != nil {
@@ -156,7 +158,15 @@ func (s *Server) digestNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("HX-Trigger", "history-changed")
-	s.flash(w, true, "已生成，未推送；需要时点卡片上的“推送”")
+	if !o.Push {
+		s.flash(w, true, "已生成，未推送；需要时点卡片上的“推送”")
+		return
+	}
+	if _, err := s.App.PushDigest(r.Context(), d.ID); err != nil {
+		s.flash(w, false, "简报已生成，推送失败："+err.Error())
+		return
+	}
+	s.flash(w, true, "已生成并推送到 MeoW")
 }
 
 // digestPush 手动推送或重新推送一份简报。

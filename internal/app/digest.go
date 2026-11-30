@@ -35,6 +35,7 @@ type DigestOptions struct {
 	Hours       int
 	MaxArticles int
 	MaxStocks   int
+	Push        bool // 手动生成后立即推送（定时简报按设置里的开关走）
 }
 
 // ScheduleOptions 返回定时简报的素材选取方式（取自设置）。
