@@ -24,7 +24,8 @@
       <h3><a class="hover:underline" href="/stock/rules/{{.ID}}">{{.Name}}</a></h3>
     </section>
     <aside class="gap-2">
-      {{if .PushSoldout}}<span class="badge" data-variant="outline">售罄也推送</span>{{end}}
+      {{if .PushSoldout}}<span class="badge max-sm:hidden" data-variant="outline">售罄也推送</span>{{end}}
+      {{if .PushNew}}<span class="badge max-sm:hidden" data-variant="outline">新上架也推送</span>{{end}}
       <a class="btn" data-variant="ghost" data-size="icon-sm" href="/stock/rules/{{.ID}}" aria-label="编辑「{{.Name}}」">{{template "icon" "pencil"}}</a>
       <button type="button" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="删除「{{.Name}}」" hx-post="/rules/stock/{{.ID}}/delete" hx-target="closest .item" hx-swap="outerHTML" hx-confirm="删除规则「{{.Name}}」？">{{template "icon" "trash"}}</button>
     </aside>
@@ -68,6 +69,7 @@
       <div class="flex flex-wrap gap-6 sm:pb-2">
         <label class="flex items-center gap-2 text-sm font-medium"><input type="checkbox" role="switch" class="input" name="enabled" {{if $r.Enabled}}checked{{end}}>启用</label>
         <label class="flex items-center gap-2 text-sm font-medium"><input type="checkbox" role="switch" class="input" name="push_soldout" {{if $r.PushSoldout}}checked{{end}}>售罄也推送</label>
+        <label class="flex items-center gap-2 text-sm font-medium" title="所选商家上架了之前没有的套餐时推送（只选几款时也按所属商家）"><input type="checkbox" role="switch" class="input" name="push_new" {{if $r.PushNew}}checked{{end}}>新上架也推送</label>
       </div>
     </section>
   </div>
@@ -130,13 +132,13 @@
 {{define "stock-row"}}
 <tr>
   <td class="ps-4 text-muted-foreground tabular-nums" title="{{fmtFull .TS}}">{{fmtTime .TS}}</td>
-  <td>{{if eq .Type "restock"}}<span class="badge" data-variant="success">补货</span>{{else if eq .Type "new"}}<span class="badge" data-variant="primary" title="{{if .InStock}}上架时有货{{else}}上架时暂无货{{end}}">新上架</span>{{else}}<span class="badge" data-variant="secondary">售罄</span>{{end}}</td>
+  <td>{{if eq .Type "restock"}}<span class="badge" data-variant="success">补货</span>{{else if eq .Type "merchant"}}<span class="badge" data-variant="primary">新商家</span>{{else if eq .Type "new"}}<span class="badge" data-variant="primary" title="{{if .InStock}}上架时有货{{else}}上架时暂无货{{end}}">新上架</span>{{else}}<span class="badge" data-variant="secondary">售罄</span>{{end}}</td>
   <td class="font-medium">{{.MerchantName}}</td>
   <td class="whitespace-normal">
-    {{if .URL}}<a class="hover:underline" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{else}}{{.Name}}{{end}}
-    <div class="text-xs text-muted-foreground">{{.SpecText}}{{with .Price}} · {{.}}{{end}}{{with lineLabel .Line}} · {{.}}{{end}}</div>
+    {{if eq .Type "merchant"}}<span class="text-muted-foreground">—</span>{{else if .URL}}<a class="hover:underline" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{else}}{{.Name}}{{end}}
+    {{if ne .Type "merchant"}}<div class="text-xs text-muted-foreground">{{.SpecText}}{{with .Price}} · {{.}}{{end}}{{with lineLabel .Line}} · {{.}}{{end}}</div>{{end}}
   </td>
-  <td class="max-w-64 whitespace-normal text-xs text-muted-foreground">{{if eq .Type "new"}}{{if .InStock}}上架时有货{{else}}上架时暂无货{{end}} · {{end}}{{if .StockQty}}剩 {{deref .StockQty}} · {{end}}{{if .InStockSec}}有货 {{dur .InStockSec}} · {{end}}{{.MatchReason}}</td>
+  <td class="max-w-64 whitespace-normal text-xs text-muted-foreground">{{if eq .Type "merchant"}}{{.SpecText}}{{else}}{{if eq .Type "new"}}{{if .InStock}}上架时有货{{else}}上架时暂无货{{end}} · {{end}}{{if .StockQty}}剩 {{deref .StockQty}} · {{end}}{{if .InStockSec}}有货 {{dur .InStockSec}} · {{end}}{{.MatchReason}}{{end}}</td>
   <td class="pe-4">
     {{if eq .PushStatus "sent"}}<span class="badge" data-variant="success">已推送</span>
     {{else if eq .PushStatus "pending"}}<span class="badge" data-variant="warning" title="{{.PushError}}">待推送</span>
@@ -170,7 +172,7 @@
 {{end}}
 
 {{define "stock-history"}}{{template "head" .}}
-{{template "page-title" (dict "Title" "补货" "Desc" "收到的补货、售罄事件，以及整家规则覆盖的商家新上架的套餐，保留 7 天。")}}
+{{template "page-title" (dict "Title" "补货" "Desc" "补货、售罄、规则商家的新上架套餐，以及新收录的商家，保留 7 天。")}}
 {{template "stock-nav" .Tab}}
 {{with .Data}}
 <form class="toolbar mb-4 flex flex-wrap items-center gap-2" hx-get="/stock/history" hx-target="#stock-list" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" onsubmit="return false">
@@ -188,6 +190,7 @@
     <option value="restock" {{if eq .Query.Type "restock"}}selected{{end}}>只看补货</option>
     <option value="soldout" {{if eq .Query.Type "soldout"}}selected{{end}}>只看售罄</option>
     <option value="new" {{if eq .Query.Type "new"}}selected{{end}}>只看新上架</option>
+    <option value="merchant" {{if eq .Query.Type "merchant"}}selected{{end}}>只看新商家</option>
   </select>
   <input class="input h-9 min-w-48 flex-1" type="search" name="q" placeholder="搜索套餐、产品线、配置" value="{{.Query.Q}}" aria-label="搜索">
 </form>

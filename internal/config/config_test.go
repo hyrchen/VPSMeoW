@@ -179,3 +179,23 @@ func TestStockTimesOptional(t *testing.T) {
 		}
 	}
 }
+
+// 旧版补货规则没有 push_new：整家规则迁移为开启（保持原行为），只选几款的为关闭；已有字段按保存值。
+func TestMigratePushNew(t *testing.T) {
+	c, err := Parse([]byte(`{"stock_rules":[
+		{"id":"a","name":"整家","enabled":true,"merchants":["dmit"]},
+		{"id":"b","name":"几款","enabled":true,"products":["bwh:1"]},
+		{"id":"c","name":"已关闭","enabled":true,"merchants":["rn"],"push_new":false}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.StockRules[0].PushNew || c.StockRules[1].PushNew || c.StockRules[2].PushNew {
+		t.Errorf("push_new 迁移 = %v %v %v", c.StockRules[0].PushNew, c.StockRules[1].PushNew, c.StockRules[2].PushNew)
+	}
+	if !Defaults().Meow.NotifyNewMerchants {
+		t.Error("有新商家时推送默认应开启")
+	}
+	if got := (StockRule{Merchants: []string{"dmit"}, Products: []string{"bwh:1", "dmit:2", "bwh:3"}}).MerchantIDs(); len(got) != 2 {
+		t.Errorf("MerchantIDs = %v", got)
+	}
+}

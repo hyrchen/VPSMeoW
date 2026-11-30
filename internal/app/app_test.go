@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -415,22 +416,25 @@ func TestRecordResultAlertsAfterSustainedFailure(t *testing.T) {
 	}
 }
 
-// 目录刷新：整家规则覆盖的商家新出现的套餐推送“新上架”，首次获取目录、只选单款或规则停用的商家不推送。
+// 目录刷新：开启“新上架也推送”的启用规则涉及的商家（整家或其中几款）有新套餐时推送“新上架”；
+// 未开启、规则停用或规则不涉及的商家不推送；新商家按推送设置的总开关推送；首次获取目录不算新增。
 func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 	a, m := newTestApp(t)
 	ctx := context.Background()
 	cfg := a.Config().Clone()
 	cfg.StockRules = []config.StockRule{
-		{ID: "r1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}},
-		{ID: "r2", Name: "BWH 1 款", Enabled: true, Products: []string{"bwh:1"}},
-		{ID: "r3", Name: "停用", Enabled: false, Merchants: []string{"vmiss"}},
+		{ID: "r1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}, PushNew: true},
+		{ID: "r2", Name: "BWH 1 款", Enabled: true, Products: []string{"bwh:1"}, PushNew: true},
+		{ID: "r3", Name: "停用", Enabled: false, Merchants: []string{"vmiss"}, PushNew: true},
+		{ID: "r4", Name: "RN 整家", Enabled: true, Merchants: []string{"rn"}}, // 未开启新上架推送
 	}
 	a.SaveConfig(ctx, cfg)
 
+	merchants := []source.Merchant{{ID: "dmit", Name: "DMIT"}, {ID: "bwh", Name: "BWH"}, {ID: "vmiss", Name: "VMISS"}, {ID: "rn", Name: "RackNerd"}, {ID: "other", Name: "Other"}}
 	products := []source.Product{{ID: "dmit:1", Merchant: "dmit", Name: "LAX"}, {ID: "bwh:1", Merchant: "bwh", Name: "THE PLAN"}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/merchants") {
-			json.NewEncoder(w).Encode(map[string]any{"merchants": []source.Merchant{{ID: "dmit", Name: "DMIT"}, {ID: "bwh", Name: "BWH"}, {ID: "vmiss", Name: "VMISS"}}})
+			json.NewEncoder(w).Encode(map[string]any{"merchants": merchants})
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{"products": products})
@@ -442,32 +446,34 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := m.sent(); len(got) != 0 {
-		t.Fatalf("首次获取目录不应推送新上架: %v", got)
+		t.Fatalf("首次获取目录不应推送: %v", got)
 	}
 	products = append(products,
 		source.Product{ID: "dmit:2", Merchant: "dmit", Name: "HKG", InStock: true, SpecText: "1C1G"},
 		source.Product{ID: "dmit:3", Merchant: "dmit", Name: "TYO"},
-		source.Product{ID: "bwh:2", Merchant: "bwh", Name: "NEW"},
-		source.Product{ID: "vmiss:9", Merchant: "vmiss", Name: "X"},
+		source.Product{ID: "bwh:2", Merchant: "bwh", Name: "NEW"},   // 只选了几款的商家，开启了开关：推送
+		source.Product{ID: "vmiss:9", Merchant: "vmiss", Name: "X"}, // 规则停用：不推送
+		source.Product{ID: "rn:5", Merchant: "rn", Name: "R"},       // 规则未开启开关：不推送
+		source.Product{ID: "other:1", Merchant: "other", Name: "O"}, // 规则不涉及：不推送
 	)
 	if err := a.RefreshCatalog(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.sent(); len(got) != 1 || got[0] != "🆕 DMIT 新上架 2 个套餐" {
+	if got := m.sent(); len(got) != 2 || !slices.Contains(got, "🆕 DMIT 新上架 2 个套餐") || !slices.Contains(got, "🆕 BWH 新上架｜NEW") {
 		t.Fatalf("新上架推送 = %v", got)
 	}
 	if err := a.RefreshCatalog(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(m.sent()) != 1 {
+	if len(m.sent()) != 2 {
 		t.Error("没有新套餐时不应再推送")
 	}
-	// 新上架记入补货历史：两条 new 事件，负数序号，已推送，带规则名与上架时的库存状态。
+	// 新上架记入补货历史：负数序号，已推送，带规则名与上架时的库存状态。
 	news, err := a.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Type: "new"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(news) != 2 || news[0].Seq >= 0 || news[0].PushStatus != store.PushSent || news[0].MatchReason != "DMIT 整家" {
+	if len(news) != 3 || news[0].Seq >= 0 || news[0].PushStatus != store.PushSent {
 		t.Fatalf("新上架历史 = %+v", news)
 	}
 	var hkg *store.StockEvent
@@ -476,7 +482,7 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 			hkg = e
 		}
 	}
-	if hkg == nil || !hkg.InStock || hkg.SpecText != "1C1G" {
+	if hkg == nil || !hkg.InStock || hkg.SpecText != "1C1G" || hkg.MatchReason != "DMIT 整家" {
 		t.Errorf("新上架字段 = %+v", hkg)
 	}
 	msg := FormatNewProducts([]*store.StockEvent{hkg}, false)
@@ -500,8 +506,39 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 	m.fail = false
 	m.mu.Unlock()
 	a.retryPendingStock(ctx)
-	if got := m.sent(); len(got) != 2 || got[1] != "🆕 DMIT 新上架｜SJC" {
+	if got := m.sent(); len(got) != 3 || got[2] != "🆕 DMIT 新上架｜SJC" {
 		t.Errorf("重试后推送 = %v", got)
+	}
+
+	// 新商家：总开关开启时推送，关闭时只记录。
+	merchants = append(merchants, source.Merchant{ID: "neo", Name: "NeoCloud"})
+	products = append(products, source.Product{ID: "neo:1", Merchant: "neo", Name: "N1", InStock: true}, source.Product{ID: "neo:2", Merchant: "neo", Name: "N2"})
+	if err := a.RefreshCatalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.sent(); len(got) != 4 || got[3] != "🏪 新商家｜NeoCloud" {
+		t.Fatalf("新商家推送 = %v", got)
+	}
+	nm, _ := a.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Type: "merchant"})
+	if len(nm) != 1 || nm[0].SpecText != "2 款套餐，1 款有货" {
+		t.Fatalf("新商家历史 = %+v", nm)
+	}
+	cfg = a.Config().Clone()
+	cfg.Meow.NotifyNewMerchants = false
+	a.SaveConfig(ctx, cfg)
+	merchants = append(merchants, source.Merchant{ID: "quiet", Name: "Quiet"})
+	if err := a.RefreshCatalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	nm, _ = a.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Type: "merchant"})
+	var quiet *store.StockEvent
+	for _, e := range nm {
+		if e.Merchant == "quiet" {
+			quiet = e
+		}
+	}
+	if len(m.sent()) != 4 || quiet == nil || quiet.PushStatus != store.PushNone {
+		t.Errorf("关闭总开关后新商家只记录不推送: sent=%v quiet=%+v", m.sent(), quiet)
 	}
 }
 

@@ -44,6 +44,8 @@ type Meow struct {
 	NotifyStartup bool `json:"notify_startup"`
 	// HealthHours：定期自检推送间隔（小时），0 为关闭。
 	HealthHours int `json:"health_hours"`
+	// NotifyNewMerchants：商家目录里出现新商家时推送（不依赖补货规则）。
+	NotifyNewMerchants bool `json:"notify_new_merchants"`
 }
 
 // AI 只用于定时汇总，不再逐篇甄别。
@@ -137,6 +139,20 @@ type StockRule struct {
 	Products  []string `json:"products"`
 	// PushSoldout：售罄也推送；默认只推送补货。
 	PushSoldout bool `json:"push_soldout"`
+	// PushNew：规则涉及的商家（整家或其中几款）上架新套餐时推送。新建规则默认开启；
+	// 旧版配置没有此字段时按开启迁移（v0.5.4 起整家规则即会推送新上架）。
+	PushNew bool `json:"push_new"`
+}
+
+// MerchantIDs 返回规则涉及的商家：整家选中的，以及单独选中套餐所属的，去重。
+func (r StockRule) MerchantIDs() []string {
+	out := slices.Clone(r.Merchants)
+	for _, p := range r.Products {
+		if m := ProductMerchant(p); !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // Covers 表示规则是否覆盖该产品（整家选中或单独选中）。
@@ -223,7 +239,7 @@ func defaultItemRules() []ItemRule {
 
 func Defaults() *Config {
 	return &Config{
-		Meow:   Meow{NotifyErrors: true, NotifyStartup: true, HealthHours: 24},
+		Meow:   Meow{NotifyErrors: true, NotifyStartup: true, HealthHours: 24, NotifyNewMerchants: true},
 		AI:     AI{BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-chat", TimeoutSec: 60},
 		Digest: Digest{Times: []string{"09:00", "21:00"}, Prompt: DefaultDigestPrompt, Push: true, MaxItems: 120},
 		Feeds: map[string]Feed{
@@ -339,7 +355,7 @@ func migrateRules(data []byte, c *Config) error {
 		}
 		var rules []StockRule
 		for _, m := range subscribed {
-			rules = append(rules, StockRule{ID: NewRuleID(), Name: m + " 整家", Enabled: true, Merchants: []string{m}, PushSoldout: old.Stock.PushSoldout})
+			rules = append(rules, StockRule{ID: NewRuleID(), Name: m + " 整家", Enabled: true, Merchants: []string{m}, PushSoldout: old.Stock.PushSoldout, PushNew: true})
 		}
 		byMerchant := map[string][]string{}
 		var order []string
@@ -361,8 +377,27 @@ func migrateRules(data []byte, c *Config) error {
 			rules = []StockRule{}
 		}
 		c.StockRules = rules
+	} else {
+		migratePushNew(*old.StockRules, c)
 	}
 	return nil
+}
+
+// migratePushNew：v0.5.9 及以前的补货规则没有 push_new 字段。当时整家规则会推送新上架、
+// 只选几款的不会，升级后保持这一行为；字段已存在的规则按保存的值。
+func migratePushNew(raw json.RawMessage, c *Config) {
+	var rules []map[string]json.RawMessage
+	if json.Unmarshal(raw, &rules) != nil {
+		return
+	}
+	for i := range c.StockRules {
+		if i >= len(rules) {
+			break
+		}
+		if _, ok := rules[i]["push_new"]; !ok {
+			c.StockRules[i].PushNew = len(c.StockRules[i].Merchants) > 0
+		}
+	}
 }
 
 func (c *Config) Validate() error {

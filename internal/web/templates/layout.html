@@ -106,6 +106,7 @@
         {{template "switch-field" (dict "Name" "show_link" "Label" "正文附带可复制链接" "On" .Cfg.Meow.ShowLink)}}
         {{template "switch-field" (dict "Name" "notify_errors" "Label" "来源连续失败时推送告警与恢复通知" "On" .Cfg.Meow.NotifyErrors)}}
         {{template "switch-field" (dict "Name" "notify_startup" "Label" "启动时推送状态" "On" .Cfg.Meow.NotifyStartup)}}
+        {{template "switch-field" (dict "Name" "notify_new_merchants" "Label" "有新商家时推送" "Desc" "StockPing 新收录商家时推送一条，不需要补货规则。" "On" .Cfg.Meow.NotifyNewMerchants)}}
         <div class="field">
           <label for="f-health">自检间隔（小时）</label>
           <input type="number" id="f-health" name="health_hours" min="0" max="168" value="{{.Cfg.Meow.HealthHours}}">

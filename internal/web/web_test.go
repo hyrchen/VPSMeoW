@@ -147,13 +147,19 @@ func TestPagesRender(t *testing.T) {
 }
 
 func TestStockRuleCRUD(t *testing.T) {
-	s, _, hx := testSession(t)
+	s, get, hx := testSession(t)
 	// 新建：勾了 DMIT 整家，又单独勾了 dmit:1（应去重）和 bwh:9；名称留空自动命名。
-	w := hx("/stock/rules/new", url.Values{"enabled": {"on"}, "merchants": {"dmit"}, "products": {"dmit:1", "bwh:9"}})
+	if !strings.Contains(get("/stock/rules/new"), `name="push_new" checked`) {
+		t.Error("新建补货规则时“新上架也推送”默认应开启")
+	}
+	w := hx("/stock/rules/new", url.Values{"enabled": {"on"}, "push_new": {"on"}, "merchants": {"dmit"}, "products": {"dmit:1", "bwh:9"}})
 	if w.Header().Get("HX-Redirect") != "/stock" {
 		t.Fatalf("保存后应跳回规则列表: %d %s", w.Code, w.Body.String())
 	}
 	rules := s.App.Config().StockRules
+	if !rules[0].PushNew {
+		t.Error("应保存“新上架也推送”")
+	}
 	if len(rules) != 1 || len(rules[0].Merchants) != 1 || len(rules[0].Products) != 1 || rules[0].Products[0] != "bwh:9" {
 		t.Fatalf("整家已覆盖的套餐不应重复保存: %+v", rules)
 	}

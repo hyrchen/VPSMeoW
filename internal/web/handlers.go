@@ -274,7 +274,7 @@ func (s *Server) stockRulesPage(w http.ResponseWriter, r *http.Request) {
 // stockRuleForm 新建（id 为 new）或编辑补货规则。选择器为商家 → 套餐两级列表，数据来自预取的目录。
 func (s *Server) stockRuleForm(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	rule := config.StockRule{Enabled: true}
+	rule := config.StockRule{Enabled: true, PushNew: true} // 新建规则默认推送新上架
 	if id != "new" {
 		cfg := s.App.Config()
 		i, ok := cfg.StockRule(id)
@@ -349,7 +349,7 @@ func (s *Server) stockRuleSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rule := config.StockRule{
-		Name: strings.TrimSpace(r.FormValue("name")), Enabled: checked(r, "enabled"), PushSoldout: checked(r, "push_soldout"),
+		Name: strings.TrimSpace(r.FormValue("name")), Enabled: checked(r, "enabled"), PushSoldout: checked(r, "push_soldout"), PushNew: checked(r, "push_new"),
 		Merchants: slices.Compact(merchants), Products: products,
 	}
 	if len(rule.Merchants)+len(rule.Products) == 0 {
@@ -641,6 +641,7 @@ func applySettings(cfg *config.Config, section string, r *http.Request) error {
 		cfg.Meow.ShowLink = checked(r, "show_link")
 		cfg.Meow.NotifyErrors = checked(r, "notify_errors")
 		cfg.Meow.NotifyStartup = checked(r, "notify_startup")
+		cfg.Meow.NotifyNewMerchants = checked(r, "notify_new_merchants")
 		cfg.Meow.HealthHours = pi("health_hours")
 	case "ai":
 		cfg.AI.Enabled = checked(r, "enabled")

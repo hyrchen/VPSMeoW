@@ -325,11 +325,12 @@ type stockLine struct {
 // stockLines 把事件按产品归并：每个产品一行，记录补货次数、最后状态和时间；按最后变化排序，最新的在后。
 func stockLines(events []*store.StockEvent) []stockLine {
 	type agg struct {
-		e        *store.StockEvent
-		restocks int
-		n        int
-		isNew    bool // 期间内新上架
-		newStock bool // 新上架时有货
+		e          *store.StockEvent
+		restocks   int
+		n          int
+		isNew      bool // 期间内新上架
+		isMerchant bool // 新商家（ProductID 为 merchant:ID）
+		newStock   bool // 新上架时有货
 	}
 	order := []string{}
 	m := map[string]*agg{}
@@ -341,6 +342,10 @@ func stockLines(events []*store.StockEvent) []stockLine {
 			order = append(order, e.ProductID)
 		}
 		g.n++
+		if e.Type == "merchant" {
+			g.e, g.isMerchant = e, true
+			continue
+		}
 		if e.Type == "new" {
 			// 新上架只记标记，不覆盖最后状态：之后若有补货 / 售罄，以那些为准。
 			g.isNew, g.newStock = true, e.InStock
@@ -364,6 +369,10 @@ func stockLines(events []*store.StockEvent) []stockLine {
 	var out []stockLine
 	for _, id := range order {
 		g := m[id]
+		if g.isMerchant {
+			out = append(out, stockLine{events: g.n, text: fmt.Sprintf("- 新商家 %s：%s，发现于 %s", g.e.MerchantName, g.e.SpecText, g.e.TS.In(CST).Format("01-02 15:04"))})
+			continue
+		}
 		state := "目前有货"
 		switch {
 		case g.e.Type == "soldout":

@@ -106,68 +106,113 @@ func newProducts(prev, next *Catalog, merchants []string) map[string][]source.Pr
 	return out
 }
 
-// recordNewProducts 把目录刷新时新出现、且被启用的整家补货规则覆盖的套餐记成“新上架”事件，
-// 进入补货历史；需要推送时走补货的推送队列（每个商家合并一条，失败后按补货事件的规则重试）。
-// 新套餐若之后发生补货，仍按补货事件正常推送；这里补上“直接上架、没有补货事件”的情况。
+// recordNewProducts 处理目录刷新时的两类新增，都记入补货历史，需要推送的走补货推送队列
+// （每个商家合并一条，失败后按补货事件的规则重试）：
+//   - 新上架（type=new）：启用的补货规则涉及的商家（整家或其中几款）上架了新套餐，
+//     且其中有规则开启了“新上架也推送”。新套餐之后若补货，仍按补货事件正常推送。
+//   - 新商家（type=merchant）：目录里出现了之前没有的商家，按推送设置里的“有新商家时推送”。
+//
+// 首次获取目录（prev 为空）时不算新增。
 func (a *App) recordNewProducts(ctx context.Context, prev, next *Catalog) {
+	if prev == nil {
+		return
+	}
 	cfg := a.Config()
-	if !cfg.Stock.Enabled {
-		return
-	}
-	// 记下每家整家商家对应的规则名，作为命中原因。
-	ruleOf := map[string][]string{}
-	var merchants []string
-	for _, r := range cfg.StockRules {
-		if !r.Enabled {
-			continue
-		}
-		for _, m := range r.Merchants {
-			if !slices.Contains(merchants, m) {
-				merchants = append(merchants, m)
-			}
-			ruleOf[m] = append(ruleOf[m], r.Name)
-		}
-	}
-	added := newProducts(prev, next, merchants)
-	if len(added) == 0 {
-		return
-	}
+	push := cfg.Meow.Nickname != ""
 	names := map[string]string{}
 	for _, m := range next.Merchants {
 		names[m.ID] = m.Name
 	}
+	nameOf := func(id, fallback string) string {
+		if fallback != "" {
+			return fallback
+		}
+		if n := names[id]; n != "" {
+			return n
+		}
+		return id
+	}
 	now := time.Now()
 	var toPush []*store.StockEvent
-	for _, mid := range slices.Sorted(maps.Keys(added)) {
-		for _, p := range added[mid] {
-			name := p.MerchantName
-			if name == "" {
-				name = names[mid]
-			}
-			if name == "" {
-				name = mid
-			}
-			rec := &store.StockEvent{
-				Type: "new", TS: now, ProductID: p.ID, Merchant: mid, MerchantName: name,
-				Line: p.Line, Name: p.Name, SpecText: p.SpecText, URL: p.URL, Price: p.PriceText(),
-				StockQty: p.StockQty, InStock: p.InStock,
-				Matched: true, MatchReason: strings.Join(ruleOf[mid], "、"), PushStatus: store.PushNone,
-			}
-			if cfg.Meow.Nickname != "" {
-				rec.PushStatus = store.PushPending
-			}
-			if err := a.Store.InsertLocalStockEvent(ctx, rec); err != nil {
-				a.Log("error", "stock", "记录新上架失败："+err.Error())
-				continue
-			}
-			a.Hub.Publish(Event{Kind: "stock", ID: rec.Seq})
-			if rec.PushStatus == store.PushPending {
-				toPush = append(toPush, rec)
-			}
+	record := func(rec *store.StockEvent, wantPush bool) {
+		rec.TS, rec.Matched, rec.PushStatus = now, true, store.PushNone
+		if wantPush && push {
+			rec.PushStatus = store.PushPending
+		}
+		if err := a.Store.InsertLocalStockEvent(ctx, rec); err != nil {
+			a.Log("error", "stock", "记录目录新增失败："+err.Error())
+			return
+		}
+		a.Hub.Publish(Event{Kind: "stock", ID: rec.Seq})
+		if rec.PushStatus == store.PushPending {
+			toPush = append(toPush, rec)
 		}
 	}
-	a.Log("info", "stock", fmt.Sprintf("发现新上架套餐 %d 个", countProducts(added)))
+
+	// 新上架：只看开启了“新上架也推送”的启用规则涉及的商家。
+	if cfg.Stock.Enabled {
+		ruleOf := map[string][]string{}
+		var merchants []string
+		for _, r := range cfg.StockRules {
+			if !r.Enabled || !r.PushNew {
+				continue
+			}
+			for _, m := range r.MerchantIDs() {
+				if !slices.Contains(merchants, m) {
+					merchants = append(merchants, m)
+				}
+				ruleOf[m] = append(ruleOf[m], r.Name)
+			}
+		}
+		added := newProducts(prev, next, merchants)
+		for _, mid := range slices.Sorted(maps.Keys(added)) {
+			for _, p := range added[mid] {
+				record(&store.StockEvent{
+					Type: "new", ProductID: p.ID, Merchant: mid, MerchantName: nameOf(mid, p.MerchantName),
+					Line: p.Line, Name: p.Name, SpecText: p.SpecText, URL: p.URL, Price: p.PriceText(),
+					StockQty: p.StockQty, InStock: p.InStock, MatchReason: strings.Join(ruleOf[mid], "、"),
+				}, true)
+			}
+		}
+		if n := countProducts(added); n > 0 {
+			a.Log("info", "stock", fmt.Sprintf("发现新上架套餐 %d 个", n))
+		}
+	}
+
+	// 新商家：不依赖补货规则，按推送设置的总开关决定是否推送；关闭时照样记录。
+	for _, m := range newMerchants(prev, next) {
+		count, inStock := 0, 0
+		for _, p := range next.Products {
+			if p.Merchant == m.ID {
+				count++
+				if p.InStock {
+					inStock++
+				}
+			}
+		}
+		record(&store.StockEvent{
+			Type: "merchant", ProductID: "merchant:" + m.ID, Merchant: m.ID, MerchantName: nameOf(m.ID, m.Name),
+			Name: nameOf(m.ID, m.Name), SpecText: fmt.Sprintf("%d 款套餐，%d 款有货", count, inStock),
+			InStock: inStock > 0, MatchReason: "新商家",
+		}, cfg.Meow.NotifyNewMerchants)
+		a.Log("info", "stock", "发现新商家："+nameOf(m.ID, m.Name))
+	}
 	a.pushStockBatch(ctx, toPush)
+}
+
+// newMerchants 返回 next 里新出现的商家（保持目录顺序）。
+func newMerchants(prev, next *Catalog) []source.Merchant {
+	old := make(map[string]bool, len(prev.Merchants))
+	for _, m := range prev.Merchants {
+		old[m.ID] = true
+	}
+	var out []source.Merchant
+	for _, m := range next.Merchants {
+		if !old[m.ID] {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func countProducts(m map[string][]source.Product) int {

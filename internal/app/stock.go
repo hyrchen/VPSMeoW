@@ -345,6 +345,8 @@ func (a *App) pushStockBatch(ctx context.Context, recs []*store.StockEvent) {
 		}
 		var msg notify.Message
 		switch {
+		case p.events[0].Type == "merchant":
+			msg = FormatNewMerchant(p.events[0])
 		case p.events[0].Type == "new":
 			msg = FormatNewProducts(p.events, cfg.Meow.ShowLink)
 		case len(p.events) == 1:
@@ -439,6 +441,19 @@ func FormatStockGroup(recs []*store.StockEvent, showLink bool) notify.Message {
 		lines = append(lines, line)
 	}
 	return notify.Message{Category: notify.CatStock, Title: title, Body: strings.Join(lines, "\n"), URL: first.URL, ImgURL: img}
+}
+
+// FormatNewMerchant 生成新商家推送：标题“🏪 新商家｜名称”，正文为套餐数与有货数。
+func FormatNewMerchant(rec *store.StockEvent) notify.Message {
+	lines := []string{"StockPing 新收录了这家商家：" + rec.SpecText}
+	if time.Since(rec.TS) > pushDelayNote {
+		lines = append(lines, "⏳ 延迟推送，发现于 "+rec.TS.In(CST).Format("01-02 15:04"))
+	}
+	img := notify.IconSoldout
+	if rec.InStock {
+		img = notify.IconRestock
+	}
+	return notify.Message{Category: notify.CatStock, Title: "🏪 新商家｜" + rec.Name, Body: strings.Join(lines, "\n"), ImgURL: img}
 }
 
 // FormatNewProducts 生成同一商家新上架套餐的推送，最多列出 mergeShown 个。
