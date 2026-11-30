@@ -1,7 +1,7 @@
 """生成 MeoW 推送图标（216×216 PNG）。
 
 一套扁平风格：圆角方形底 + 白色图形。以 4 倍尺寸绘制后缩小，得到平滑边缘。
-运行：python assets/icons/make_icons.py
+运行：python assets/make_icons.py
 """
 from pathlib import Path
 

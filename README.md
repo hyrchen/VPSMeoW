@@ -28,6 +28,10 @@
 - 跟踪 NodeSeek 上的优惠帖和 MeowVPS 等博客的新文章
 - 每天早晚各看一份简报，30 秒内判断有没有值得出手的机器
 
+## 📸 截图预览
+
+![VPSMeoW 总览页](assets/screenshot.png)
+
 ## 🚀 核心能力
 
 - 补货监控：对接 StockPing，按商家或单款套餐推送补货、售罄与新上架，支持冷却和过期事件过滤
@@ -138,7 +142,7 @@ docker start vpsmeow
 
 ```text
 VPSMeoW/
-├── assets/icons/      # MeoW 推送图标及生成脚本
+├── assets/           # MeoW 推送图标、生成脚本与 README 截图
 ├── cmd/vpsmeow/       # 程序入口
 ├── internal/
 │   ├── ai/            # OpenAI 兼容接口客户端
