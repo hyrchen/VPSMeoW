@@ -145,7 +145,9 @@ func (s *Store) PendingItems(ctx context.Context, source string) ([]*Item, error
 
 type ItemQuery struct {
 	Source string // 空为全部
-	View   string // matched（默认，命中规则）| pushed | all
+	// View：互不重叠的分类，all 为全部。空（默认）= 已推送；nopush = 命中但规则不单条推送；
+	// failed = 命中、要推送但没推出去（待推送 / 已丢弃）；unmatched = 未命中规则或基线。
+	View   string
 	Kind   string // AI 分类
 	Q      string
 	Before int64 // 分页游标：id < Before
@@ -160,11 +162,15 @@ func (s *Store) ListItems(ctx context.Context, q ItemQuery) ([]*Item, error) {
 		args = append(args, q.Source)
 	}
 	switch q.View {
-	case "pushed":
-		where = append(where, "push_status = 'sent'")
 	case "all":
+	case "nopush":
+		where = append(where, "status = 'matched' AND push_status = 'none'")
+	case "failed":
+		where = append(where, "status = 'matched' AND push_status IN ('pending', 'dropped')")
+	case "unmatched":
+		where = append(where, "status <> 'matched'")
 	default:
-		where = append(where, "status = 'matched'")
+		where = append(where, "push_status = 'sent'")
 	}
 	if q.Kind != "" {
 		where = append(where, "ai_kind = ?")

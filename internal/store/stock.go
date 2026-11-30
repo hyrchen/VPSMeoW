@@ -107,7 +107,8 @@ func (s *Store) LastStockPush(ctx context.Context, productID string) (time.Time,
 
 // StockQuery 为补货历史的筛选条件。
 type StockQuery struct {
-	// View：空（默认，已推送）| unpushed（规则涉及或新商家、但没推出去的：售罄不推、冷却、过期、推送失败等）| all（收到的全部事件）
+	// View：互不重叠的分类，all 为全部。空（默认）= 已推送；unpushed = 规则涉及或新商家、
+	// 但没推出去的（售罄不推、冷却、过期、推送失败、开关关闭等）；outside = 规则不涉及的事件。
 	View     string
 	Merchant string
 	Type     string // restock | soldout | new，空为全部
@@ -125,8 +126,10 @@ func (s *Store) ListStockEvents(ctx context.Context, q StockQuery) ([]*StockEven
 	var args []any
 	switch q.View {
 	case "all":
-	case "unpushed", "matched": // matched 为旧地址，按未推送处理
+	case "unpushed":
 		where = append(where, "matched = 1 AND push_status <> 'sent'")
+	case "outside":
+		where = append(where, "matched = 0")
 	default:
 		where = append(where, "push_status = 'sent'")
 	}

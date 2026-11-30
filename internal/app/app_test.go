@@ -134,7 +134,7 @@ func TestPollFeedPushOff(t *testing.T) {
 	if len(m.sent()) != 0 {
 		t.Fatal("不单条推送的规则命中时不应推送")
 	}
-	list, _ := a.Store.ListItems(ctx, store.ItemQuery{Limit: 10})
+	list, _ := a.Store.ListItems(ctx, store.ItemQuery{View: "nopush", Limit: 10})
 	if len(list) != 1 || list[0].Status != store.StatusMatched || !strings.Contains(list[0].RuleReason, "规则:NodeSeek 补货与优惠") {
 		t.Fatalf("命中内容仍应入库供汇总使用，并记录命中的规则: %+v", list)
 	}

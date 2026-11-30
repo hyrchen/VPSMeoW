@@ -124,7 +124,10 @@ func (a *App) processItem(ctx context.Context, f *source.Feed, it source.Item, r
 	rec.RuleReason = m.Reason
 	if !m.Matched {
 		rec.Status = store.StatusFiltered
-		_, err := a.Store.InsertItem(ctx, rec)
+		inserted, err := a.Store.InsertItem(ctx, rec)
+		if err == nil && inserted {
+			a.Hub.Publish(Event{Kind: "item", ID: rec.ID}) // 文章历史的“全部文章”“未命中”实时显示
+		}
 		return err
 	}
 	rec.Status = store.StatusMatched

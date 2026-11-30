@@ -1,5 +1,6 @@
 {{define "item-card"}}
-<article class="card mb-3 gap-2 py-4{{if ne .Status "matched"}} bg-transparent opacity-70 shadow-none{{end}}" id="item-{{.ID}}" data-size="sm">
+{{/* data-view：卡片所属的筛选分类，与文章历史的范围选项一致，供实时更新判断是否显示在当前列表。 */}}
+<article class="card mb-3 gap-2 py-4{{if ne .Status "matched"}} bg-transparent opacity-70 shadow-none{{end}}" id="item-{{.ID}}" data-size="sm" data-view="{{if ne .Status "matched"}}unmatched{{else if eq .PushStatus "sent"}}{{else if eq .PushStatus "none"}}nopush{{else}}failed{{end}}">
   <header>
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
       <span class="font-medium text-foreground">{{sourceName .Source}}</span>
@@ -32,13 +33,15 @@
 {{end}}
 
 {{define "item-list"}}
-<div id="item-list" {{if and (not .Query.Q) (ne .Query.View "pushed")}}data-live="item"{{end}}>
+<div id="item-list" {{if and (not .Query.Q) (not .Query.Source)}}data-live="item" data-view="{{.Query.View}}"{{end}}>
   {{template "item-rows" .}}
   {{if not .Items}}
     {{if or .Query.Q .Query.Source}}{{template "empty" (dict "Icon" "search" "Title" "没有符合筛选条件的文章" "Desc" "换个关键词，或把范围切换到“全部文章”看看。" "Href" "/items/history?view=all" "Action" "清除筛选")}}
-    {{else if eq .Query.View "pushed"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有推送过文章" "Desc" "命中要求推送的规则后会出现在这里。")}}
     {{else if eq .Query.View "all"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有抓取到文章" "Desc" "来源首次扫描只建立基线，之后的新文章才会出现在这里。")}}
-    {{else}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有命中规则的文章" "Desc" "可以查看全部已抓取的文章，或到规则页调整条件。" "Href" "/items/history?view=all" "Action" "查看全部文章")}}{{end}}
+    {{else if eq .Query.View "nopush"}}{{template "empty" (dict "Icon" "inbox" "Title" "没有只进简报的文章" "Desc" "命中了、但规则没开单条推送的文章会出现在这里。")}}
+    {{else if eq .Query.View "failed"}}{{template "empty" (dict "Icon" "inbox" "Title" "没有推送失败的文章" "Desc" "要推送的文章都已推出去。")}}
+    {{else if eq .Query.View "unmatched"}}{{template "empty" (dict "Icon" "inbox" "Title" "没有未命中的文章" "Desc" "没命中任何规则的文章会出现在这里。")}}
+    {{else}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有推送过文章" "Desc" "命中开启了单条推送的规则后会出现在这里。" "Href" "/items/history?view=all" "Action" "查看全部文章")}}{{end}}
   {{end}}
 </div>
 {{end}}
@@ -52,11 +55,13 @@
     <option value="">全部来源</option>
     {{range .Feeds}}<option value="{{.ID}}" {{if eq $.Data.Query.Source .ID}}selected{{end}}>{{.Name}}</option>{{end}}
   </select>
-  {{/* 范围：全部 → 命中规则（默认）→ 已推送。 */}}
-  <select class="select" name="view" aria-label="范围" data-default="matched" title="全部文章：抓取到的所有文章，含未命中规则的；命中规则：进入历史和简报的；已推送：单条推送过的">
+  {{/* 范围：除“全部”外互不重叠。命中的文章分三种：已推送 / 只进简报（规则不单条推送）/ 推送失败；没命中的单独一类。 */}}
+  <select class="select" name="view" aria-label="范围" data-default="" title="已推送：单条推送过的；只进简报：命中了，但规则没开单条推送；推送失败：要推送但没推出去（重试中或已放弃）；未命中：没命中任何规则，不进简报">
     <option value="all" {{if eq .Query.View "all"}}selected{{end}}>全部文章</option>
-    <option value="matched" {{if or (eq .Query.View "matched") (eq .Query.View "")}}selected{{end}}>命中规则</option>
-    <option value="pushed" {{if eq .Query.View "pushed"}}selected{{end}}>已推送</option>
+    <option value="" {{if eq .Query.View ""}}selected{{end}}>已推送</option>
+    <option value="nopush" {{if eq .Query.View "nopush"}}selected{{end}}>只进简报</option>
+    <option value="failed" {{if eq .Query.View "failed"}}selected{{end}}>推送失败</option>
+    <option value="unmatched" {{if eq .Query.View "unmatched"}}selected{{end}}>未命中</option>
   </select>
   <input class="input" type="search" name="q" placeholder="搜索标题、摘要、作者" value="{{.Query.Q}}" aria-label="搜索">
 </form>

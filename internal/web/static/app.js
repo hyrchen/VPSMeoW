@@ -234,7 +234,7 @@
   }
   document.addEventListener("change", function (e) { if (e.target.closest(".toolbar")) markFilters(); });
 
-  // ---- 文章历史：按 ID 拉取单条卡片，已存在则替换，否则插入列表顶部 ----
+  // ---- 文章历史：按 ID 拉取单条卡片；属于当前筛选分类时插入或替换，不再属于时移除 ----
   function fetchHTML(url) {
     return fetch(url, { headers: { "HX-Request": "true" }, credentials: "same-origin" })
       .then(function (r) { return r.ok ? r.text() : ""; });
@@ -244,17 +244,20 @@
     t.innerHTML = html.trim();
     var el = t.content.firstElementChild;
     if (!el) return;
-    var existing = document.getElementById(el.id);
-    if (existing) {
-      existing.replaceWith(el);
-    } else {
-      document.querySelectorAll('[data-live="item"]').forEach(function (box) {
-        var node = el.cloneNode(true);
-        node.classList.add("flash-new");
-        box.prepend(node);
-        box.querySelectorAll(".empty").forEach(function (x) { x.remove(); });
-      });
-    }
+    document.querySelectorAll('[data-live="item"]').forEach(function (box) {
+      var want = box.dataset.view; // all 为全部；其余与卡片的 data-view 一一对应
+      var fits = want === "all" || want === el.dataset.view;
+      var existing = box.querySelector("#" + CSS.escape(el.id));
+      if (existing) {
+        if (fits) existing.replaceWith(el.cloneNode(true)); else existing.remove();
+        return;
+      }
+      if (!fits) return;
+      var node = el.cloneNode(true);
+      node.classList.add("flash-new");
+      box.prepend(node);
+      box.querySelectorAll(".empty").forEach(function (x) { x.remove(); });
+    });
     if (window.htmx) htmx.process(document.getElementById("main"));
   }
 

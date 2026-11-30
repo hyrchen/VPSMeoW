@@ -112,8 +112,12 @@ func (s *Server) digestNow(w http.ResponseWriter, r *http.Request) {
 func parseItemQuery(r *http.Request) store.ItemQuery {
 	q := r.URL.Query()
 	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
+	view := q.Get("view")
+	if view == "pushed" || view == "matched" { // 旧地址：pushed 即默认；matched 已拆分，按默认处理
+		view = ""
+	}
 	return store.ItemQuery{
-		Source: q.Get("source"), View: q.Get("view"),
+		Source: q.Get("source"), View: view,
 		Q: strings.TrimSpace(q.Get("q")), Before: before, Limit: 30,
 	}
 }
@@ -434,8 +438,12 @@ func parseStockQuery(r *http.Request) store.StockQuery {
 	ts, seq, _ := strings.Cut(q.Get("before"), "_")
 	beforeTS, _ := strconv.ParseInt(ts, 10, 64)
 	beforeSeq, _ := strconv.ParseInt(seq, 10, 64)
+	view := q.Get("view")
+	if view == "matched" { // 旧地址（规则覆盖）按未推送处理
+		view = "unpushed"
+	}
 	return store.StockQuery{
-		View: q.Get("view"), Merchant: q.Get("merchant"), Type: q.Get("type"),
+		View: view, Merchant: q.Get("merchant"), Type: q.Get("type"),
 		Q: strings.TrimSpace(q.Get("q")), BeforeTS: beforeTS, BeforeSeq: beforeSeq, Limit: stockPageSize,
 	}
 }
