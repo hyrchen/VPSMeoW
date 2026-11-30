@@ -64,8 +64,6 @@ docker run -d --name vpsmeow -p 8080:8080 -v vpsmeow-data:/data --restart unless
 docker compose up -d
 ```
 
-#### 🔑 首次启动：用初始化令牌创建账号
-
 容器起来后打开 `http://服务器IP:8080`，会直接进入初始化页：填入初始化令牌、用户名和密码即可创建管理员账号并进入看板。令牌打印在容器启动日志里：
 
 ```bash
@@ -90,18 +88,6 @@ docker logs vpsmeow 2>&1 | grep setup_token
 ### 📰 调整文章规则
 
 在“文章”页编辑规则：选择作用的来源，填写条件，并决定是否单条推送。命中的文章都会进入历史和简报；未开启单条推送的规则只用于简报。
-
-### 🔄 更新与维护
-
-- 更新：执行 `docker pull ghcr.io/hyrchen/vpsmeow:latest`，删除旧容器后用同一命令重新创建，数据卷会保留。
-- 使用宿主机目录：把 `-v vpsmeow-data:/data` 换成 `-v /opt/vpsmeow:/data`；如需以非 root 运行，加 `--user 1000:1000` 并让该目录属于对应用户。
-- 忘记密码：执行下面的命令后重新访问页面即可初始化账号，其他数据保留。重新初始化同样要取启动日志里的令牌，命令见上面的“首次启动”一节。
-
-```bash
-docker stop vpsmeow
-docker run --rm -v vpsmeow-data:/data ghcr.io/hyrchen/vpsmeow:latest -reset-auth
-docker start vpsmeow
-```
 
 ## 🧠 功能细节
 
