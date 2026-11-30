@@ -162,3 +162,20 @@ func TestClone(t *testing.T) {
 		t.Error("Clone 应为深拷贝")
 	}
 }
+
+// 冷却与时效默认关闭（0），允许设回 0；超出 7 天或为负数时拒绝。
+func TestStockTimesOptional(t *testing.T) {
+	c := Defaults()
+	if c.Stock.CooldownMin != 0 || c.Stock.StaleMin != 0 {
+		t.Errorf("冷却与时效默认应关闭: %+v", c.Stock)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("默认配置应合法: %v", err)
+	}
+	for _, s := range []Stock{{CooldownMin: -1}, {StaleMin: -1}, {StaleMin: MaxStockMin + 1}} {
+		c.Stock = s
+		if c.Validate() == nil {
+			t.Errorf("应拒绝 %+v", s)
+		}
+	}
+}

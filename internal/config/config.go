@@ -145,11 +145,17 @@ func (r StockRule) Covers(merchant, product string) bool {
 }
 
 // Stock 为补货监控的全局设置；推送哪些商家与套餐由补货规则决定。
+// CooldownMin、StaleMin 为 0 表示关闭（默认）。
 type Stock struct {
-	Enabled     bool `json:"enabled"`
-	CooldownMin int  `json:"cooldown_min"`
-	StaleMin    int  `json:"stale_min"`
+	Enabled bool `json:"enabled"`
+	// CooldownMin：同一套餐推送补货后，这段时间内不再推送。
+	CooldownMin int `json:"cooldown_min"`
+	// StaleMin：断线恢复后，发生时间早于这段时间的事件只记录不推送。
+	StaleMin int `json:"stale_min"`
 }
+
+// MaxStockMin 为冷却与时效的上限（7 天，与库存事件保留期一致）。
+const MaxStockMin = 7 * 24 * 60
 
 // ProductMerchant 从产品 ID（形如 "dmit:253"）取出商家 ID。
 func ProductMerchant(id string) string {
@@ -225,7 +231,7 @@ func Defaults() *Config {
 			MeowBlog: {Enabled: true, IntervalSec: 600},
 			GWVPS:    {Enabled: true, IntervalSec: 900},
 		},
-		Stock:      Stock{Enabled: true, CooldownMin: 10, StaleMin: 10},
+		Stock:      Stock{Enabled: true},
 		ItemRules:  defaultItemRules(),
 		StockRules: []StockRule{},
 	}
@@ -406,8 +412,8 @@ func (c *Config) Validate() error {
 		ids[r.ID] = true
 	}
 	s := c.Stock
-	if s.CooldownMin < 0 || s.StaleMin < 1 {
-		return fmt.Errorf("库存冷却时间不能为负数，过期时间至少 1 分钟")
+	if s.CooldownMin < 0 || s.CooldownMin > MaxStockMin || s.StaleMin < 0 || s.StaleMin > MaxStockMin {
+		return fmt.Errorf("冷却与时效必须在 1–%d 分钟之间，0 为关闭", MaxStockMin)
 	}
 	return nil
 }

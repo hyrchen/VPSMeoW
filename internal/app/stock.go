@@ -28,7 +28,7 @@ func (a *App) runStock(ctx context.Context) {
 	backoff := time.Second
 	for {
 		if len(a.Config().EventMerchants()) == 0 {
-			a.updateStatus("stock", func(s *SourceStatus) { s.LastError, s.Failures = "", 0 })
+			a.updateStatus("stock", func(s *SourceStatus) { s.LastError, s.Failures, s.FailingSince = "", 0, time.Time{} })
 			// 补货规则变化时 SaveConfig 会唤醒这里。
 			if !a.sleep(ctx, "stock", time.Hour) {
 				return
@@ -232,7 +232,7 @@ func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source
 	m := filter.MatchStock(e, cfg.StockRules)
 	rec.Matched, rec.MatchReason, rec.Picked = m.Matched, m.Reason, m.Picked
 	push := m.Matched && cfg.Meow.Nickname != ""
-	if push && time.Since(rec.TS) > time.Duration(cfg.Stock.StaleMin)*time.Minute {
+	if push && cfg.Stock.StaleMin > 0 && time.Since(rec.TS) > time.Duration(cfg.Stock.StaleMin)*time.Minute {
 		// 断线续传时拿到的旧补货已无时效价值。
 		push, rec.MatchReason = false, m.Reason+"（已过期）"
 	}
@@ -271,10 +271,11 @@ func (a *App) retryPendingStock(ctx context.Context) {
 		a.Log("error", "stock", err.Error())
 		return
 	}
+	// 时效关闭时一直重试；待推送事件最多保留 7 天（随库存事件一起清理）。
 	stale := time.Duration(a.Config().Stock.StaleMin) * time.Minute
 	var retry []*store.StockEvent
 	for _, rec := range pending {
-		if time.Since(rec.TS) > stale {
+		if stale > 0 && time.Since(rec.TS) > stale {
 			if err := a.Store.UpdateStockPush(ctx, rec.Seq, store.PushDropped, "超过时效："+rec.PushError); err != nil {
 				a.Log("error", "stock", err.Error())
 			}

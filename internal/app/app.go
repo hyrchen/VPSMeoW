@@ -32,8 +32,10 @@ type SourceStatus struct {
 	LastOK    time.Time
 	LastError string
 	Failures  int
-	LastTotal int
-	LastNew   int
+	// FailingSince 为本轮连续失败的开始时间，成功后清零。
+	FailingSince time.Time
+	LastTotal    int
+	LastNew      int
 	// alerted 表示已发送异常通知，恢复时需要补发恢复通知。
 	alerted bool
 }
@@ -216,23 +218,36 @@ func (a *App) TestPush(ctx context.Context) error {
 	})
 }
 
-// recordResult 统一处理来源成功 / 失败的状态、连续失败告警与恢复通知（沿用 SeedMeow：连续 2 次失败才告警）。
+// 连续失败告警阈值：至少失败 alertMinFailures 次，且持续 alertMinDuration 以上才推送告警。
+// 上游偶尔抖动（超时、502）通常几分钟内自行恢复，不必打扰；
+// 两个条件同时满足，高频来源不会几秒内就告警，低频来源也不会单次失败就告警。
+const (
+	alertMinFailures = 3
+	alertMinDuration = 10 * time.Minute
+)
+
+// recordResult 统一处理来源成功 / 失败的状态、连续失败告警与恢复通知（只在告警过之后才发恢复通知）。
 func (a *App) recordResult(ctx context.Context, id string, err error) {
 	var alert, recovered bool
 	var name string
 	var failures int
+	var since time.Time
 	a.updateStatus(id, func(s *SourceStatus) {
 		name = s.Name
-		s.LastRun = time.Now()
+		now := time.Now()
+		s.LastRun = now
 		if err == nil {
 			recovered = s.alerted
-			s.LastOK, s.LastError, s.Failures, s.alerted = time.Now(), "", 0, false
+			s.LastOK, s.LastError, s.Failures, s.FailingSince, s.alerted = now, "", 0, time.Time{}, false
 			return
 		}
 		s.LastError = err.Error()
+		if s.Failures == 0 {
+			s.FailingSince = now
+		}
 		s.Failures++
-		failures = s.Failures
-		if s.Failures == 2 {
+		failures, since = s.Failures, s.FailingSince
+		if !s.alerted && s.Failures >= alertMinFailures && now.Sub(s.FailingSince) >= alertMinDuration {
 			alert, s.alerted = true, true
 		}
 	})
@@ -243,7 +258,8 @@ func (a *App) recordResult(ctx context.Context, id string, err error) {
 		return
 	}
 	if alert {
-		a.notifySystem(ctx, "⚠️ "+name+" 连接异常", fmt.Sprintf("连续 %d 次请求失败：%s\n恢复后会再通知", failures, err.Error()))
+		a.notifySystem(ctx, "⚠️ "+name+" 连接异常", fmt.Sprintf("已连续失败 %d 分钟（%d 次）：%s\n恢复后会再通知",
+			int(time.Since(since).Minutes()), failures, err.Error()))
 	}
 	if recovered {
 		a.Log("info", id, "连接已恢复")

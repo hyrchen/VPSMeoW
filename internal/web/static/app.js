@@ -186,6 +186,18 @@
   media.addEventListener("change", applyTheme);
   applyTheme();
 
+  // ---- 设置表单“恢复默认”：把带 data-default 的字段填回默认值（未保存，需再点保存） ----
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-reset-defaults]");
+    if (!btn) return;
+    var form = btn.closest("form");
+    form.querySelectorAll("[data-default]").forEach(function (el) {
+      if (el.type === "checkbox") el.checked = el.dataset.default === "on";
+      else el.value = el.dataset.default;
+    });
+    toast("success", "已填入默认值，点“保存”后生效");
+  });
+
   // ---- 工具栏：非默认筛选值加主色描边，提示当前处于筛选状态 ----
   function markFilters() {
     document.querySelectorAll(".toolbar select").forEach(function (s) {

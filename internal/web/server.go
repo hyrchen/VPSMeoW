@@ -546,6 +546,8 @@ var funcs = template.FuncMap{
 		return strings.Join(parts, "；")
 	},
 	"inList": func(v string, list []string) bool { return slices.Contains(list, v) },
+	// defaults 返回出厂默认配置，供设置表单的“恢复默认”使用。
+	"defaults": func() *config.Config { return config.Defaults() },
 	// tabs 构造子导航：tabs 地址1 名称1 是否当前1 地址2 ……
 	"tabs": func(kv ...any) [][]any {
 		var out [][]any

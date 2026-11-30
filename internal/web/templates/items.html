@@ -102,18 +102,18 @@
       <table class="table">
         <thead><tr><th class="ps-6">来源</th><th>抓取</th><th>轮询间隔（秒）</th><th class="pe-6"></th></tr></thead>
         <tbody>
-        {{range .Data.Feeds}}{{$f := index $cfg.Feeds .ID}}
+        {{range .Data.Feeds}}{{$f := index $cfg.Feeds .ID}}{{$d := index (defaults).Feeds .ID}}
         <tr>
           <td class="ps-6"><a class="inline-flex items-center gap-1 font-medium hover:underline" href="{{.HomeURL}}" target="_blank" rel="noopener noreferrer">{{.Name}}{{template "icon" "external"}}</a></td>
-          <td><input type="checkbox" role="switch" class="input" name="{{.ID}}_enabled" aria-label="抓取 {{.Name}}" {{if $f.Enabled}}checked{{end}}></td>
-          <td><input class="input h-8 w-28" name="{{.ID}}_interval" type="number" min="5" max="86400" value="{{$f.IntervalSec}}" aria-label="{{.Name}} 轮询间隔"></td>
+          <td><input type="checkbox" role="switch" class="input" name="{{.ID}}_enabled" aria-label="抓取 {{.Name}}" {{if $f.Enabled}}checked{{end}} data-default="{{if $d.Enabled}}on{{end}}"></td>
+          <td><span class="inline-flex items-center gap-2"><input class="input h-8 w-28" name="{{.ID}}_interval" type="number" min="5" max="86400" value="{{$f.IntervalSec}}" data-default="{{$d.IntervalSec}}" aria-label="{{.Name}} 轮询间隔"><span class="text-xs text-muted-foreground max-sm:hidden">默认 {{$d.IntervalSec}}</span></span></td>
           <td class="pe-6 text-end"><button type="button" class="btn" data-variant="outline" data-size="sm" hx-post="/actions/run/{{.ID}}" hx-swap="none">{{template "icon" "play"}}立即抓取</button></td>
         </tr>
         {{end}}
         </tbody>
       </table>
     </section>
-    <footer class="mt-4 border-t px-6 pt-4"><button type="submit" class="btn">保存</button></footer>
+    <footer class="mt-4 flex items-center gap-2 border-t px-6 pt-4"><button type="submit" class="btn">保存</button><button type="button" class="btn" data-variant="ghost" data-reset-defaults>{{template "icon" "refresh"}}恢复默认</button></footer>
   </form>
 </details>
 {{template "foot" .}}{{end}}

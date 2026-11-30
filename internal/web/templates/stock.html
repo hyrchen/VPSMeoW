@@ -42,12 +42,12 @@
     <section class="grid gap-5 px-0!">
       {{template "switch-field" (dict "Name" "enabled" "Label" "启用补货监控" "On" $cfg.Stock.Enabled)}}
       <div class="grid gap-5 sm:grid-cols-2">
-        <div class="field"><label for="st-cd">冷却（分钟）</label><input type="number" id="st-cd" name="cooldown_min" min="0" value="{{$cfg.Stock.CooldownMin}}"><p>同一套餐推送补货后，这段时间内不再推送。</p></div>
-        <div class="field"><label for="st-stale">时效（分钟）</label><input type="number" id="st-stale" name="stale_min" min="1" value="{{$cfg.Stock.StaleMin}}"><p>断线恢复后，超过时效的事件只记录不推送。</p></div>
+        <div class="field"><label for="st-cd">冷却（分钟）</label><input type="number" id="st-cd" name="cooldown_min" min="0" max="10080" value="{{$cfg.Stock.CooldownMin}}" data-default="{{(defaults).Stock.CooldownMin}}"><p>同一套餐推送补货后，这段时间内不再推送。0 为关闭（默认）。</p></div>
+        <div class="field"><label for="st-stale">时效（分钟）</label><input type="number" id="st-stale" name="stale_min" min="0" max="10080" value="{{$cfg.Stock.StaleMin}}" data-default="{{(defaults).Stock.StaleMin}}"><p>断线恢复后，超过时效的事件只记录不推送。0 为关闭（默认），补发全部。</p></div>
       </div>
     </section>
     <footer class="mt-6 flex-wrap justify-between gap-3 border-t pt-4">
-      <button type="submit" class="btn">保存</button>
+      <span class="flex items-center gap-2"><button type="submit" class="btn">保存</button><button type="button" class="btn" data-variant="ghost" data-reset-defaults>{{template "icon" "refresh"}}恢复默认</button></span>
       <span class="flex items-center gap-2 text-xs text-muted-foreground">商家目录每 30 分钟自动更新{{if .FetchedAt}}，上次 {{ago .FetchedAt}}{{end}}
         <button type="button" class="btn" data-variant="ghost" data-size="sm" hx-post="/stock/refresh" hx-swap="none">{{template "icon" "refresh"}}立即更新</button></span>
     </footer>
