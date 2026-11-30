@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -108,6 +109,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /digests/settings", auth(s.digestSettingsPage))
 	mux.Handle("POST /digests/now", auth(s.digestNow))
 	mux.Handle("POST /digests/delete", auth(s.digestsDelete))
+	mux.Handle("GET /digests/preview", auth(s.digestPreview))
+	mux.Handle("GET /digests/{id}/material", auth(s.digestMaterial))
+	mux.Handle("POST /digests/{id}/push", auth(s.digestPush))
 
 	mux.Handle("GET /items", auth(s.itemRulesPage))
 	mux.Handle("GET /items/history", auth(s.itemsHistory))
@@ -454,6 +458,18 @@ func (s *Server) flash(w http.ResponseWriter, ok bool, msg string) {
 	s.render(w, "flash", map[string]any{"OK": ok, "Msg": msg})
 }
 
+var (
+	urlRe     = regexp.MustCompile(`https?://[^\s<>"'）)，。]+`)
+	sectionRe = regexp.MustCompile(`(?m)^(【[^】\n]{1,20}】)`)
+)
+
+func digestHTML(s string) template.HTML {
+	esc := template.HTMLEscapeString(s)
+	esc = urlRe.ReplaceAllString(esc, `<a href="$0" target="_blank" rel="noopener noreferrer" class="break-all text-primary hover:underline">$0</a>`)
+	esc = sectionRe.ReplaceAllString(esc, `<strong class="font-semibold">$1</strong>`)
+	return template.HTML(esc)
+}
+
 // lineLabel：部分商家的产品线只是内部编号（如 "28"、"pr"），对人无意义，不展示。
 func lineLabel(line string) string {
 	if len([]rune(line)) <= 4 {
@@ -481,7 +497,11 @@ var funcs = template.FuncMap{
 		return t.In(app.CST).Format("2006-01-02") == time.Now().In(app.CST).Format("2006-01-02")
 	},
 	// why 把命中原因转成“家+人（组合词）”这种读法。
-	"why":   filter.Explain,
+	"why": filter.Explain,
+	// digestHTML 把简报纯文本转成可读的 HTML：链接可点击，【小节】加粗。先转义再加标签，不会注入。
+	"digestHTML": digestHTML,
+	// secs 把毫秒格式化为“3.2 秒”。
+	"secs":  func(ms int64) string { return fmt.Sprintf("%.1f 秒", float64(ms)/1000) },
 	"asset": func(name string) string { return "/static/" + name + "?v=" + assetVersion },
 	// dur 把有货持续秒数格式化为“38 分”“2 小时 5 分”这类短文本。
 	"dur": func(p *int64) string {

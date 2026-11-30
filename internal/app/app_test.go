@@ -43,6 +43,12 @@ func (m *meowStub) sent() []string {
 	return append([]string(nil), m.titles...)
 }
 
+func (m *meowStub) reset() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.titles = nil
+}
+
 func newTestApp(t *testing.T) (*App, *meowStub) {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
@@ -174,7 +180,7 @@ func TestGenerateDigest(t *testing.T) {
 		}
 		json.NewDecoder(r.Body).Decode(&req)
 		prompt, material = req.Messages[0].Content, req.Messages[1].Content
-		w.Write([]byte(`{"choices":[{"message":{"content":"今日简报正文"}}]}`))
+		w.Write([]byte(`{"model":"m-1","choices":[{"message":{"content":"## 值得买\n**DMIT** 今日简报正文"}}],"usage":{"prompt_tokens":100,"completion_tokens":20}}`))
 	}))
 	defer aiSrv.Close()
 
@@ -188,7 +194,7 @@ func TestGenerateDigest(t *testing.T) {
 	a.SaveConfig(ctx, cfg)
 
 	// 没有素材时不调用 AI。
-	if d, err := a.GenerateDigest(ctx, "manual"); err != nil || d != nil {
+	if d, err := a.GenerateDigest(ctx, "schedule"); err != nil || d != nil {
 		t.Fatalf("无素材应跳过: %v %v", d, err)
 	}
 	// 模拟时间流逝：把上次汇总截止时间往前挪，避免与下面插入的素材落在同一秒。
@@ -205,12 +211,35 @@ func TestGenerateDigest(t *testing.T) {
 	// 断线续传补拉到的旧事件：发生在上次汇总之前，但写入在之后，也应进入本次汇总。
 	a.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 3, Type: "restock", TS: now.Add(-time.Hour), Received: now, ProductID: "dmit:9", Merchant: "dmit", MerchantName: "DMIT", Name: "Late.Pro", PushStatus: store.PushNone})
 
-	d, err := a.GenerateDigest(ctx, "manual")
+	// 手动生成：只是预览，不推送，也不推进定时区间。
+	before, _, _ := a.Store.Get(ctx, digestLastKey)
+	md, err := a.GenerateDigest(ctx, "manual")
+	if err != nil || md == nil {
+		t.Fatalf("手动生成失败: %v", err)
+	}
+	if after, _, _ := a.Store.Get(ctx, digestLastKey); after != before {
+		t.Errorf("手动生成不应推进定时区间: %s → %s", before, after)
+	}
+	if got := m.sent(); len(got) != 0 || md.PushStatus != store.PushNone {
+		t.Errorf("手动生成不应推送: %v", got)
+	}
+	if _, err := a.PushDigest(ctx, md.ID); err != nil || len(m.sent()) != 1 {
+		t.Errorf("手动推送失败: %v", err)
+	}
+	m.reset()
+
+	d, err := a.GenerateDigest(ctx, "schedule")
 	if err != nil || d == nil {
 		t.Fatalf("生成失败: %v", err)
 	}
-	if prompt != "我的提示词" || d.Content != "今日简报正文" || d.ItemCount != 1 || d.StockCount != 3 {
+	if prompt != "我的提示词" || d.Content != "【值得买】\nDMIT 今日简报正文" || d.ItemCount != 1 || d.StockCount != 3 {
 		t.Errorf("汇总结果错误: prompt=%q %+v", prompt, d)
+	}
+	if d.Model != "m-1" || d.PromptTokens != 100 || d.CompletionTokens != 20 {
+		t.Errorf("应记录模型与用量: %+v", d)
+	}
+	if saved, ok, _ := a.Store.DigestMaterial(ctx, d.ID); !ok || saved != material {
+		t.Error("应保存交给 AI 的素材原文")
 	}
 	if !strings.Contains(material, "DMIT 黑五") || strings.Contains(material, "闲聊") {
 		t.Errorf("素材应只含命中内容:\n%s", material)
@@ -218,12 +247,15 @@ func TestGenerateDigest(t *testing.T) {
 	if !strings.Contains(material, "LAX.Pro $39.9/年") || !strings.Contains(material, "补货 1 次，已售罄") || !strings.Contains(material, "Late.Pro") {
 		t.Errorf("补货事件应按产品归并并带价格、包含迟到事件:\n%s", material)
 	}
-	if got := m.sent(); len(got) != 1 || !strings.Contains(got[0], "VPS 简报") {
-		t.Errorf("应推送汇总: %v", got)
+	if got := m.sent(); len(got) != 1 || !strings.Contains(got[0], "VPS") {
+		t.Errorf("定时生成应推送: %v", got)
 	}
-	// 再次生成：上次之后没有新内容。
-	if d, _ := a.GenerateDigest(ctx, "manual"); d != nil {
+	// 再次定时生成：上次之后没有新内容。
+	if d, _ := a.GenerateDigest(ctx, "schedule"); d != nil {
 		t.Error("没有新内容时不应重复生成")
+	}
+	if txt, _ := a.PreviewMaterialText(ctx); txt != "" {
+		t.Errorf("定时区间内无新内容时预览应为空: %q", txt)
 	}
 }
 
@@ -592,5 +624,36 @@ func TestStockLinesNewListing(t *testing.T) {
 	}
 	if !strings.Contains(lines[1].text, "M A：新上架，补货 1 次，目前有货") {
 		t.Errorf("新上架后补货 = %q", lines[1].text)
+	}
+}
+
+// 模型常带的 Markdown 标记应被清理成纯文本，链接保留地址。
+func TestCleanDigest(t *testing.T) {
+	in := "### 值得买\n\n\n- **DMIT** LAX [链接](https://x.com/a)\n* `CN2`\n---\n结尾"
+	want := "【值得买】\n\n· DMIT LAX 链接 https://x.com/a\n· CN2\n\n结尾"
+	if got := cleanDigest(in); got != want {
+		t.Errorf("cleanDigest =\n%q\nwant\n%q", got, want)
+	}
+	if got := cleanDigest("价格 $3*4 不变"); got != "价格 $3*4 不变" {
+		t.Errorf("不应改动普通星号: %q", got)
+	}
+}
+
+// 素材：同标题帖子合并、附上命中条件、摘要与标题重复时不再写一遍。
+func TestBuildMaterialDedup(t *testing.T) {
+	now := time.Now()
+	items := []*store.Item{
+		{Source: config.NodeSeek, Title: "DMIT 黑五 年付39", Summary: "DMIT 黑五 年付39 详情", RuleReason: "规则:默认 | 关键词:黑五", Published: now},
+		{Source: config.NodeSeek, Title: "DMIT黑五，年付 39！", Published: now},
+		{Source: config.NodeSeek, Title: "另一个帖子", Summary: "正文摘要", Published: now},
+	}
+	m := buildMaterial(now.Add(-time.Hour), now, items, nil, 100)
+	for _, want := range []string{"命中 黑五（关键词）", "同标题 2 帖", "正文摘要", "2 篇文章（已合并 1 篇同标题帖子）"} {
+		if !strings.Contains(m.text, want) {
+			t.Errorf("素材缺少 %q:\n%s", want, m.text)
+		}
+	}
+	if strings.Count(m.text, "DMIT") != 1 || m.items != 3 {
+		t.Errorf("同标题应只写一次，计数仍为 3:\n%s", m.text)
 	}
 }

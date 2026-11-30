@@ -311,6 +311,48 @@
     }
   });
 
+  // ---- 简报卡片：长正文默认折叠（展开全文），复制正文 ----
+  function initDigests(root) {
+    root.querySelectorAll(".digest-body").forEach(function (body) {
+      if (body.dataset.init) return;
+      body.dataset.init = "1";
+      var btn = body.parentElement.querySelector(".digest-expand");
+      // 只有确实超出折叠高度时才折叠，避免短简报出现无意义的“展开”。
+      body.classList.add("is-collapsed");
+      if (body.scrollHeight - body.clientHeight > 40) {
+        if (btn) btn.hidden = false;
+      } else {
+        body.classList.remove("is-collapsed");
+      }
+    });
+  }
+  document.addEventListener("click", function (e) {
+    var exp = e.target.closest(".digest-expand");
+    if (exp) {
+      var body = exp.parentElement.querySelector(".digest-body");
+      var open = body.classList.toggle("is-collapsed") === false;
+      exp.firstChild.textContent = open ? "收起" : "展开全文";
+      exp.querySelector("svg") && exp.querySelector("svg").classList.toggle("rotate-180", open);
+      return;
+    }
+    var cp = e.target.closest(".digest-copy");
+    if (!cp) return;
+    var text = cp.closest("article").querySelector(".digest-body").innerText;
+    var done = function () { toast("success", "已复制"); };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(done, function () { toast("error", "复制失败"); });
+    } else {
+      // 非 HTTPS 时没有 Clipboard API，退回到选区复制。
+      var ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand("copy"); done(); } catch (err) { toast("error", "复制失败"); }
+      ta.remove();
+    }
+  });
+  // 列表局部刷新（翻页、删除、生成后）也要初始化新插入的卡片。
+  document.addEventListener("htmx:afterSettle", function (e) { initDigests(e.detail.elt.parentElement || document); });
+
   // ---- 文章历史：按 ID 拉取单条卡片；属于当前筛选分类时插入或替换，不再属于时移除 ----
   function fetchHTML(url) {
     return fetch(url, { headers: { "HX-Request": "true" }, credentials: "same-origin" })
@@ -385,6 +427,7 @@
     var conds = root.querySelector("#conds");
     if (passAll && conds) passAll.addEventListener("change", function () { conds.hidden = passAll.checked; });
     initPicker(root);
+    initDigests(root);
   }
 
   // ---- 补货规则表单：商家 → 套餐两级选择 ----

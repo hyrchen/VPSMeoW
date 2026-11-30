@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestParseDefaultsAndMerge(t *testing.T) {
 	c, err := Parse(nil)
@@ -212,5 +215,18 @@ func TestMigrateNotifyNewMerchants(t *testing.T) {
 	c, _ = Parse([]byte(`{"meow":{"notify_new_merchants":false},"stock":{"enabled":true,"notify_new_merchants":true},"stock_rules":[]}`))
 	if !c.Stock.NotifyNewMerchants {
 		t.Error("新位置已有值时以新位置为准")
+	}
+}
+
+// 用户没改过的旧版默认提示词升级后换成新默认；改过的保留。
+func TestLegacyDigestPrompt(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{"digest": map[string]any{"prompt": legacyDigestPrompts[0]}})
+	c, err := Parse(raw)
+	if err != nil || c.Digest.Prompt != DefaultDigestPrompt {
+		t.Errorf("旧默认提示词应换成新默认: %v", err)
+	}
+	raw, _ = json.Marshal(map[string]any{"digest": map[string]any{"prompt": "我的提示词"}})
+	if c, _ := Parse(raw); c.Digest.Prompt != "我的提示词" {
+		t.Error("自定义提示词应保留")
 	}
 }

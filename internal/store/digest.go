@@ -20,6 +20,13 @@ type Digest struct {
 	Trigger     string // schedule | manual
 	PushStatus  string
 	PushError   string
+	// Material 为交给 AI 的素材原文，便于核对简报依据和调整提示词。
+	Material string
+	// Model、PromptTokens、CompletionTokens、DurationMS 记录本次生成所用模型、用量与耗时；旧记录为零值。
+	Model            string
+	PromptTokens     int
+	CompletionTokens int
+	DurationMS       int64
 }
 
 const digestSchema = `
@@ -33,17 +40,25 @@ CREATE TABLE IF NOT EXISTS digests (
   content      TEXT NOT NULL,
   trigger      TEXT NOT NULL,
   push_status  TEXT NOT NULL DEFAULT 'none',
-  push_error   TEXT NOT NULL DEFAULT ''
+  push_error   TEXT NOT NULL DEFAULT '',
+  material     TEXT NOT NULL DEFAULT '',
+  model        TEXT NOT NULL DEFAULT '',
+  prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  duration_ms  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_digests_created ON digests(created_at DESC);
 `
 
-const digestCols = `id, created_at, period_start, period_end, item_count, stock_count, content, trigger, push_status, push_error`
+// digestCols 不含素材原文：列表页不需要，按需用 DigestMaterial 读取。
+const digestCols = `id, created_at, period_start, period_end, item_count, stock_count, content, trigger, push_status, push_error,
+model, prompt_tokens, completion_tokens, duration_ms`
 
 func scanDigest(row interface{ Scan(...any) error }) (*Digest, error) {
 	var d Digest
 	var c, ps, pe int64
-	if err := row.Scan(&d.ID, &c, &ps, &pe, &d.ItemCount, &d.StockCount, &d.Content, &d.Trigger, &d.PushStatus, &d.PushError); err != nil {
+	if err := row.Scan(&d.ID, &c, &ps, &pe, &d.ItemCount, &d.StockCount, &d.Content, &d.Trigger, &d.PushStatus, &d.PushError,
+		&d.Model, &d.PromptTokens, &d.CompletionTokens, &d.DurationMS); err != nil {
 		return nil, err
 	}
 	d.CreatedAt, d.PeriodStart, d.PeriodEnd = time.Unix(c, 0), time.Unix(ps, 0), time.Unix(pe, 0)
@@ -51,8 +66,10 @@ func scanDigest(row interface{ Scan(...any) error }) (*Digest, error) {
 }
 
 func (s *Store) InsertDigest(ctx context.Context, d *Digest) error {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO digests(created_at, period_start, period_end, item_count, stock_count, content, trigger, push_status, push_error)
-VALUES(?,?,?,?,?,?,?,?,?)`, d.CreatedAt.Unix(), d.PeriodStart.Unix(), d.PeriodEnd.Unix(), d.ItemCount, d.StockCount, d.Content, d.Trigger, d.PushStatus, d.PushError)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO digests(created_at, period_start, period_end, item_count, stock_count, content, trigger, push_status, push_error,
+material, model, prompt_tokens, completion_tokens, duration_ms)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, d.CreatedAt.Unix(), d.PeriodStart.Unix(), d.PeriodEnd.Unix(), d.ItemCount, d.StockCount, d.Content, d.Trigger, d.PushStatus, d.PushError,
+		d.Material, d.Model, d.PromptTokens, d.CompletionTokens, d.DurationMS)
 	if err != nil {
 		return fmt.Errorf("写入汇总失败: %w", err)
 	}
@@ -110,6 +127,26 @@ func (s *Store) DeleteDigests(ctx context.Context, ids []int64, all bool) (int, 
 	n, _ := res.RowsAffected()
 	return int(n), nil
 }
+
+// GetDigest 按 ID 读取一份简报（不含素材原文）；不存在时返回 nil, nil。
+func (s *Store) GetDigest(ctx context.Context, id int64) (*Digest, error) {
+	d, err := scanDigest(s.db.QueryRowContext(ctx, `SELECT `+digestCols+` FROM digests WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return d, err
+}
+
+// DigestMaterial 读取简报的素材原文；旧版生成的简报没有保存素材，返回空串。
+func (s *Store) DigestMaterial(ctx context.Context, id int64) (string, bool, error) {
+	var m string
+	err := s.db.QueryRowContext(ctx, `SELECT material FROM digests WHERE id = ?`, id).Scan(&m)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return m, err == nil, err
+}
+
 func (s *Store) LatestDigest(ctx context.Context) (*Digest, error) {
 	d, err := scanDigest(s.db.QueryRowContext(ctx, `SELECT `+digestCols+` FROM digests ORDER BY id DESC LIMIT 1`))
 	if errors.Is(err, sql.ErrNoRows) {

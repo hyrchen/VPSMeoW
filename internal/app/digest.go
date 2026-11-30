@@ -5,12 +5,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/hyrchen/VPSMeoW/internal/config"
+	"github.com/hyrchen/VPSMeoW/internal/filter"
 	"github.com/hyrchen/VPSMeoW/internal/notify"
 	"github.com/hyrchen/VPSMeoW/internal/source"
 	"github.com/hyrchen/VPSMeoW/internal/store"
@@ -23,7 +26,9 @@ const (
 	digestLastKey = "digest_last" // 上次汇总的截止时间（RFC3339）
 	// digestMaxPeriod 限制单次素材的时间跨度，避免停机很久后第一次汇总塞入过多旧内容。
 	digestMaxPeriod = 48 * time.Hour
-	summaryChars    = 160
+	// digestManualPeriod 为手动生成覆盖的时间跨度。
+	digestManualPeriod = 24 * time.Hour
+	summaryChars       = 120
 )
 
 var digestMu sync.Mutex // 定时与手动触发不并发生成
@@ -141,7 +146,61 @@ func (a *App) retryPendingDigests(ctx context.Context) bool {
 	return left
 }
 
-// GenerateDigest 生成一次汇总并推送。trigger 为 schedule 或 manual。
+// digestWindow 返回本次汇总的素材区间 (start, end]。
+//   - 定时：从上次定时汇总的截止时间到现在，相邻两次不重复也不遗漏；最长 digestMaxPeriod。
+//   - 手动：最近 digestManualPeriod，只是预览，不影响定时简报的区间。
+//
+// 截止时间取上一个整秒：存储时间精确到秒，这一秒内的数据此时已全部写入。
+func (a *App) digestWindow(ctx context.Context, trigger string) (start, end time.Time, err error) {
+	end = time.Now().Truncate(time.Second).Add(-time.Second)
+	if trigger != "schedule" {
+		return end.Add(-digestManualPeriod), end, nil
+	}
+	start = end.Add(-24 * time.Hour)
+	raw, ok, err := a.Store.Get(ctx, digestLastKey)
+	if err != nil {
+		return start, end, err
+	}
+	if ok {
+		if t, perr := time.Parse(time.RFC3339, raw); perr == nil {
+			start = t
+		}
+	}
+	if end.Sub(start) > digestMaxPeriod {
+		start = end.Add(-digestMaxPeriod)
+	}
+	return start, end, nil
+}
+
+// loadMaterial 取区间内的素材并整理成给 AI 的文本。
+func (a *App) loadMaterial(ctx context.Context, start, end time.Time, maxItems int) (material, error) {
+	items, err := a.Store.ItemsBetween(ctx, start, end)
+	if err != nil {
+		return material{}, err
+	}
+	events, err := a.Store.StockBetween(ctx, start, end)
+	if err != nil {
+		return material{}, err
+	}
+	return buildMaterial(start, end, items, events, maxItems), nil
+}
+
+// PreviewMaterialText 返回下一次定时简报此刻会交给 AI 的素材（不调用 AI、不改变任何状态），供设置页调提示词。
+// 没有素材时返回空串。
+func (a *App) PreviewMaterialText(ctx context.Context) (string, error) {
+	start, end, err := a.digestWindow(ctx, "schedule")
+	if err != nil {
+		return "", err
+	}
+	m, err := a.loadMaterial(ctx, start, end, a.Config().Digest.MaxItems)
+	if err != nil || m.empty() {
+		return "", err
+	}
+	return m.text, nil
+}
+
+// GenerateDigest 生成一次汇总。trigger 为 schedule 或 manual。
+// 定时生成按设置推送；手动生成只是预览，不推送（可在简报页点“推送”）。
 // 没有新内容时不调用 AI，返回 nil, nil。
 func (a *App) GenerateDigest(ctx context.Context, trigger string) (*store.Digest, error) {
 	digestMu.Lock()
@@ -150,35 +209,24 @@ func (a *App) GenerateDigest(ctx context.Context, trigger string) (*store.Digest
 	if !cfg.AI.Ready() {
 		return nil, errors.New("AI 未启用或配置不完整，请先在设置页填写接口")
 	}
-	// 截止时间取上一个整秒：存储时间精确到秒，这一秒内的数据此时已全部写入，
-	// 配合 (start, end] 区间，相邻两次汇总不会重复也不会遗漏。
-	end := time.Now().Truncate(time.Second).Add(-time.Second)
-	start := end.Add(-24 * time.Hour)
-	if raw, ok, err := a.Store.Get(ctx, digestLastKey); err != nil {
+	scheduled := trigger == "schedule"
+	start, end, err := a.digestWindow(ctx, trigger)
+	if err != nil {
 		return nil, err
-	} else if ok {
-		if t, err := time.Parse(time.RFC3339, raw); err == nil {
-			start = t
+	}
+	mat, err := a.loadMaterial(ctx, start, end, cfg.Digest.MaxItems)
+	if err != nil {
+		return nil, err
+	}
+	if mat.empty() {
+		if !scheduled {
+			return nil, nil
 		}
-	}
-	if end.Sub(start) > digestMaxPeriod {
-		start = end.Add(-digestMaxPeriod)
-	}
-	items, err := a.Store.ItemsBetween(ctx, start, end)
-	if err != nil {
-		return nil, err
-	}
-	events, err := a.Store.StockBetween(ctx, start, end)
-	if err != nil {
-		return nil, err
-	}
-	if len(items) == 0 && len(events) == 0 {
 		a.Log("info", "digest", "上次汇总以来没有新内容，跳过")
 		return nil, a.Store.Set(ctx, digestLastKey, end.Format(time.RFC3339))
 	}
-	mat := buildMaterial(start, end, items, events, cfg.Digest.MaxItems)
 	actx, cancel := context.WithTimeout(ctx, time.Duration(cfg.AI.TimeoutSec)*time.Second+10*time.Second)
-	content, err := a.AI.Summarize(actx, cfg.AI, cfg.Digest.Prompt, mat.text)
+	res, err := a.AI.Summarize(actx, cfg.AI, cfg.Digest.Prompt, mat.text)
 	cancel()
 	if err != nil {
 		return nil, err
@@ -186,13 +234,17 @@ func (a *App) GenerateDigest(ctx context.Context, trigger string) (*store.Digest
 	// 计数为实际交给 AI 的条数，与简报内容一致。
 	d := &store.Digest{
 		CreatedAt: end, PeriodStart: start, PeriodEnd: end, ItemCount: mat.items, StockCount: mat.events,
-		Content: content, Trigger: trigger, PushStatus: store.PushNone,
+		Content: cleanDigest(res.Content), Trigger: trigger, PushStatus: store.PushNone,
+		Material: mat.text, Model: res.Model, PromptTokens: res.PromptTokens, CompletionTokens: res.CompletionTokens,
+		DurationMS: res.Duration.Milliseconds(),
 	}
 	if err := a.Store.InsertDigest(ctx, d); err != nil {
 		return nil, err
 	}
-	if err := a.Store.Set(ctx, digestLastKey, end.Format(time.RFC3339)); err != nil {
-		return nil, err
+	if scheduled {
+		if err := a.Store.Set(ctx, digestLastKey, end.Format(time.RFC3339)); err != nil {
+			return nil, err
+		}
 	}
 	msg := fmt.Sprintf("已生成汇总：%d 篇文章、%d 条补货事件", mat.items, mat.events)
 	if mat.omitItems+mat.omitStocks > 0 {
@@ -200,11 +252,63 @@ func (a *App) GenerateDigest(ctx context.Context, trigger string) (*store.Digest
 	}
 	a.Log("info", "digest", msg)
 	a.Hub.Publish(Event{Kind: "digest", ID: d.ID})
-	if cfg.Digest.Push && cfg.Meow.Nickname != "" {
+	if scheduled && cfg.Digest.Push && cfg.Meow.Nickname != "" {
 		a.pushDigest(ctx, d)
 	}
 	return d, nil
 }
+
+// PushDigest 手动推送（或重新推送）一份简报。
+func (a *App) PushDigest(ctx context.Context, id int64) (*store.Digest, error) {
+	if a.Config().Meow.Nickname == "" {
+		return nil, errors.New("还没有填写 MeoW 昵称，无法推送")
+	}
+	d, err := a.Store.GetDigest(ctx, id)
+	if err != nil || d == nil {
+		return nil, cmp.Or(err, errors.New("简报不存在或已删除"))
+	}
+	a.pushDigest(ctx, d)
+	if d.PushStatus != store.PushSent {
+		return d, errors.New("推送失败：" + d.PushError)
+	}
+	return d, nil
+}
+
+// cleanDigest 去掉模型常带的 Markdown 标记：推送与页面都按纯文本显示，** 和 ### 只会成为噪音。
+// 只处理明确的标记，不改动正文里的数字、价格等内容。
+func cleanDigest(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = mdLink.ReplaceAllString(s, "$1 $2")
+	s = mdBold.ReplaceAllString(s, "$2")
+	s = strings.ReplaceAll(s, "`", "")
+	lines := strings.Split(s, "\n")
+	out := lines[:0]
+	blank := 0
+	for _, l := range lines {
+		l = strings.TrimRight(l, " \t")
+		l = mdHeading.ReplaceAllString(l, "【$1】")
+		l = mdBullet.ReplaceAllString(l, "$1· ")
+		if strings.TrimSpace(l) == "---" || strings.TrimSpace(l) == "***" {
+			l = ""
+		}
+		if l == "" {
+			if blank++; blank > 1 {
+				continue // 连续空行只留一行
+			}
+		} else {
+			blank = 0
+		}
+		out = append(out, l)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+var (
+	mdLink    = regexp.MustCompile(`\[([^\]\n]+)\]\((https?://[^)\s]+)\)`)
+	mdBold    = regexp.MustCompile(`(\*\*|__)([^*_\n]+?)(\*\*|__)`)
+	mdHeading = regexp.MustCompile(`^#{1,6}\s+(.+?)\s*#*$`)
+	mdBullet  = regexp.MustCompile(`^(\s*)[-*+]\s+`)
+)
 
 // digestTitle：定时生成的按时段叫早报 / 晚报，手动生成的叫简报。
 func digestTitle(d *store.Digest) string {
@@ -240,37 +344,42 @@ func (a *App) pushDigest(ctx context.Context, d *store.Digest) {
 // material 为交给 AI 的素材及其实际包含的条数。
 type material struct {
 	text       string
-	items      int // 实际包含的文章数
+	items      int // 实际包含的文章数（含合并掉的重复标题）
 	events     int // 实际包含的补货事件数（按产品归并前）
+	products   int // 实际包含的产品行数
+	dupItems   int // 标题重复而合并掉的文章数
 	omitItems  int // 因超出上限省略的文章数
 	omitStocks int // 因超出上限省略的产品数
 }
 
+func (m material) empty() bool { return m.items == 0 && m.events == 0 }
+
 // buildMaterial 把素材整理成给 AI 的纯文本。补货事件按产品归并成一行，最多占一半上限；
-// 文章按来源分组。超出上限时保留最新的，并在素材中注明省略了多少，让 AI 与读者都知道并不完整。
+// 文章按来源分组，标题相同（忽略空格与标点）的合并成一条，并附上命中的规则条件。
+// 超出上限时保留最新的，并在素材中注明省略了多少，让 AI 与读者都知道并不完整。
 func buildMaterial(start, end time.Time, items []*store.Item, events []*store.StockEvent, maxItems int) material {
 	var m material
-	var b strings.Builder
-	fmt.Fprintf(&b, "时间范围：%s 至 %s（北京时间）\n\n", start.In(CST).Format("01-02 15:04"), end.In(CST).Format("01-02 15:04"))
+	var body strings.Builder
 
 	lines := stockLines(events)
 	if len(lines) > maxItems/2 {
 		m.omitStocks = len(lines) - maxItems/2
 		lines = lines[m.omitStocks:]
 	}
+	m.products = len(lines)
 	for _, l := range lines {
 		m.events += l.events
 	}
 	if len(lines) > 0 {
-		b.WriteString("【补货与新上架】\n")
+		body.WriteString("【补货与新上架】（每行一个套餐：商家 套餐 配置 价格：期间变化，当前状态，最后变化时间 链接）\n")
 		if m.omitStocks > 0 {
-			fmt.Fprintf(&b, "（另有 %d 个产品的较早变化因篇幅省略）\n", m.omitStocks)
+			fmt.Fprintf(&body, "（另有 %d 个产品的较早变化因篇幅省略）\n", m.omitStocks)
 		}
 		for _, l := range lines {
-			b.WriteString(l.text)
-			b.WriteByte('\n')
+			body.WriteString(l.text)
+			body.WriteByte('\n')
 		}
-		b.WriteByte('\n')
+		body.WriteByte('\n')
 	}
 
 	if budget := maxItems - len(lines); len(items) > budget {
@@ -279,19 +388,21 @@ func buildMaterial(start, end time.Time, items []*store.Item, events []*store.St
 	}
 	m.items = len(items)
 	if m.omitItems > 0 {
-		fmt.Fprintf(&b, "（另有 %d 篇较早的文章因篇幅省略）\n\n", m.omitItems)
+		fmt.Fprintf(&body, "（另有 %d 篇较早的文章因篇幅省略）\n\n", m.omitItems)
 	}
 	bySource := map[string][]*store.Item{}
 	for _, it := range items {
 		bySource[it.Source] = append(bySource[it.Source], it)
 	}
 	for _, f := range source.Feeds {
-		list := bySource[f.ID]
-		if len(list) == 0 {
+		groups := dedupItems(bySource[f.ID])
+		if len(groups) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "【%s】\n", f.Name)
-		for _, it := range list {
+		fmt.Fprintf(&body, "【%s】\n", f.Name)
+		for _, g := range groups {
+			it := g[0]
+			m.dupItems += len(g) - 1
 			meta := []string{it.Published.In(CST).Format("01-02 15:04")}
 			if it.Category != "" {
 				cat := it.Category
@@ -303,18 +414,60 @@ func buildMaterial(start, end time.Time, items []*store.Item, events []*store.St
 			if it.Author != "" {
 				meta = append(meta, "@"+it.Author)
 			}
-			fmt.Fprintf(&b, "- %s（%s）\n", it.Title, strings.Join(meta, " · "))
-			if s := source.Truncate(it.Summary, summaryChars); s != "" {
-				fmt.Fprintf(&b, "  %s\n", s)
+			if why := filter.Describe(filter.Conditions(it.RuleReason)); why != "" {
+				meta = append(meta, "命中 "+why)
+			}
+			if len(g) > 1 {
+				meta = append(meta, fmt.Sprintf("同标题 %d 帖", len(g)))
+			}
+			fmt.Fprintf(&body, "- %s（%s）\n", it.Title, strings.Join(meta, " · "))
+			// 摘要与标题重复（短帖常见）时不再写一遍，省下篇幅。
+			if s := source.Truncate(strings.TrimSpace(it.Summary), summaryChars); s != "" && !strings.HasPrefix(normTitle(s), normTitle(it.Title)) {
+				fmt.Fprintf(&body, "  %s\n", s)
 			}
 			if it.Link != "" {
-				fmt.Fprintf(&b, "  %s\n", it.Link)
+				fmt.Fprintf(&body, "  %s\n", it.Link)
 			}
 		}
-		b.WriteByte('\n')
+		body.WriteByte('\n')
 	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "时间范围：%s 至 %s（北京时间）\n", start.In(CST).Format("01-02 15:04"), end.In(CST).Format("01-02 15:04"))
+	fmt.Fprintf(&b, "共 %d 个套餐有补货动态、%d 篇文章", m.products, m.items-m.dupItems)
+	if m.dupItems > 0 {
+		fmt.Fprintf(&b, "（已合并 %d 篇同标题帖子）", m.dupItems)
+	}
+	b.WriteString("\n\n")
+	b.WriteString(body.String())
 	m.text = strings.TrimSpace(b.String())
 	return m
+}
+
+// dedupItems 把标题相同（忽略大小写、空格与标点）的文章归为一组，保持首次出现的顺序。
+func dedupItems(items []*store.Item) [][]*store.Item {
+	var out [][]*store.Item
+	idx := map[string]int{}
+	for _, it := range items {
+		k := normTitle(it.Title)
+		if i, ok := idx[k]; ok && k != "" {
+			out[i] = append(out[i], it)
+			continue
+		}
+		idx[k] = len(out)
+		out = append(out, []*store.Item{it})
+	}
+	return out
+}
+
+// normTitle 只保留字母与数字并转小写，用于判断两个标题是否为同一件事。
+func normTitle(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, s)
 }
 
 type stockLine struct {

@@ -144,6 +144,16 @@ func migrate(db *sql.DB) error {
 	if _, err := addColumn(db, "stock_events", "in_stock", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
+	// 简报素材原文与生成用量（v0.7.1）。
+	for _, col := range [][2]string{
+		{"material", "TEXT NOT NULL DEFAULT ''"}, {"model", "TEXT NOT NULL DEFAULT ''"},
+		{"prompt_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"completion_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"duration_ms", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if _, err := addColumn(db, "digests", col[0], col[1]); err != nil {
+			return err
+		}
+	}
 	// 旧版用非标准状态 failed 表示简报推送失败且从不重试；这些早已过时，统一标为放弃。
 	if _, err = db.Exec(`UPDATE digests SET push_status = 'dropped' WHERE push_status = 'failed'`); err != nil {
 		return err

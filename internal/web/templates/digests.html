@@ -2,17 +2,33 @@
 <article class="history-row card mb-4" id="digest-{{.ID}}" data-id="{{.ID}}">
   <header>
     <h3 class="flex flex-wrap items-center gap-2"><input type="checkbox" class="input bulk-pick" value="{{.ID}}" aria-label="选择这份简报">{{fmtFull .CreatedAt}}
-      <span class="badge" data-variant="outline">{{if eq .Trigger "manual"}}手动{{else}}定时{{end}}</span>
+      <span class="badge" data-variant="outline" {{if eq .Trigger "manual"}}title="手动生成：汇总最近 24 小时，不自动推送，不影响定时简报"{{end}}>{{if eq .Trigger "manual"}}手动{{else}}定时{{end}}</span>
       {{if eq .PushStatus "sent"}}<span class="badge" data-variant="success">已推送</span>
       {{else if eq .PushStatus "pending"}}<span class="badge" data-variant="warning" title="{{.PushError}}">待重试</span>
       {{else if eq .PushStatus "dropped"}}<span class="badge" data-variant="secondary" title="{{.PushError}}">已丢弃</span>{{end}}
-      <button type="button" class="btn row-delete ms-auto" data-variant="ghost" data-size="icon-sm" aria-label="删除这份简报" title="删除">{{template "icon" "trash"}}</button>
+      <span class="ms-auto inline-flex items-center gap-1">
+        <button type="button" class="btn digest-copy" data-variant="ghost" data-size="icon-sm" aria-label="复制正文" title="复制正文">{{template "icon" "copy"}}</button>
+        <button type="button" class="btn" data-variant="ghost" data-size="icon-sm" hx-post="/digests/{{.ID}}/push" hx-swap="none" {{if eq .PushStatus "sent"}}hx-confirm="这份简报已推送过，再推送一次？" aria-label="重新推送" title="重新推送"{{else}}aria-label="推送到 MeoW" title="推送到 MeoW"{{end}}>{{template "icon" "send"}}</button>
+        <button type="button" class="btn row-delete" data-variant="ghost" data-size="icon-sm" aria-label="删除这份简报" title="删除">{{template "icon" "trash"}}</button>
+      </span>
     </h3>
-    <p>{{fmtTime .PeriodStart}} – {{fmtTime .PeriodEnd}} · {{.ItemCount}} 篇文章、{{.StockCount}} 条补货</p>
+    <p class="flex flex-wrap gap-x-2">
+      <span>{{fmtTime .PeriodStart}} – {{fmtTime .PeriodEnd}}</span><span>·</span><span>{{.ItemCount}} 篇文章、{{.StockCount}} 条补货</span>
+      {{if .Model}}<span>·</span><span title="输入 {{.PromptTokens}} tokens，输出 {{.CompletionTokens}} tokens">{{.Model}}{{if .PromptTokens}} · {{add .PromptTokens .CompletionTokens}} tokens{{end}}{{if .DurationMS}} · {{secs .DurationMS}}{{end}}</span>{{end}}
+    </p>
   </header>
-  <section><div class="prose-plain max-w-3xl">{{.Content}}</div></section>
+  <section class="grid gap-3">
+    <div class="digest-body prose-plain max-w-3xl">{{digestHTML .Content}}</div>
+    <button type="button" class="digest-expand btn -mt-2 h-auto w-fit px-0" data-variant="link" data-size="sm" hidden>展开全文{{template "icon" "chevron-down"}}</button>
+    <details class="digest-material group max-w-3xl">
+      <summary class="w-fit cursor-pointer text-sm text-muted-foreground hover:text-foreground">查看素材<span class="text-xs">（交给 AI 的原文）</span></summary>
+      <div class="mt-2" hx-get="/digests/{{.ID}}/material" hx-trigger="toggle once from:closest details" hx-swap="innerHTML"><p class="text-sm text-muted-foreground">加载中…</p></div>
+    </details>
+  </section>
 </article>
 {{end}}
+
+{{define "digest-material"}}{{if .Text}}<pre class="max-h-[28rem] overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words">{{.Text}}</pre>{{else}}<p class="text-sm text-muted-foreground">{{.Empty}}</p>{{end}}{{end}}
 
 {{define "digest-list"}}
 <div id="digest-list" class="history" hx-get="{{.Pager.URL .Pager.Page}}" hx-trigger="history-changed from:body" hx-swap="outerHTML">
@@ -20,9 +36,9 @@
   {{range .Digests}}{{template "digest-item" .}}{{end}}
   {{template "pager" (dict "Pager" .Pager "Target" "#digest-list")}}
   {{if and (not .Digests) (gt .Pager.Page 1)}}<p class="mt-3 text-center text-sm"><a class="text-primary hover:underline" href="{{.Pager.URL 1}}">回到第 1 页</a></p>{{end}}
+  {{if and (not .Digests) (eq .Pager.Page 1)}}{{template "empty" (dict "Icon" "sparkles" "Title" "还没有简报" "Desc" (or (and .AIReady "点“立即生成”汇总最近 24 小时的内容。") "先在“接口与生成设置”里配置 AI 接口。") "Href" (or (and (not .AIReady) "/digests/settings") "") "Action" "配置 AI 接口")}}{{end}}
 </div>
 {{end}}
-
 {{define "digests"}}{{template "head" .}}
 {{$cfg := .Cfg}}
 {{with .Data}}
@@ -31,13 +47,12 @@
     <h1 class="text-2xl font-semibold tracking-tight">简报</h1>
     <p class="text-sm text-muted-foreground">{{if not $cfg.AI.Ready}}AI 接口未配置，无法生成。{{else if .NextDigest.IsZero}}定时简报未开启，可以手动生成。{{else}}下次自动生成：{{fmtFull .NextDigest}}{{end}}</p>
   </div>
-  <button class="btn" hx-post="/digests/now" hx-swap="none" {{if not $cfg.AI.Ready}}disabled title="请先配置 AI 接口"{{end}}>{{template "icon" "sparkles"}}立即生成</button>
+  <button class="btn" hx-post="/digests/now" hx-swap="none" {{if not $cfg.AI.Ready}}disabled title="请先配置 AI 接口"{{else}}title="汇总最近 24 小时的内容，不推送，也不影响定时简报"{{end}}>{{template "icon" "sparkles"}}立即生成</button>
 </div>
 {{end}}
 {{template "digests-nav" .Tab}}
 {{with .Data}}
 {{template "digest-list" .}}
-{{if and (not .Digests) (eq .Pager.Page 1)}}{{template "empty" (dict "Icon" "sparkles" "Title" "还没有简报" "Desc" (or (and $cfg.AI.Ready "点“立即生成”汇总最近 24 小时的内容。") "先在“接口与生成设置”里配置 AI 接口。") "Href" (or (and (not $cfg.AI.Ready) "/digests/settings") "") "Action" "配置 AI 接口")}}{{end}}
 {{end}}
 {{template "foot" .}}{{end}}
 
@@ -64,7 +79,7 @@
 </form>
 
 <form class="card form" hx-post="/settings/digest" hx-swap="none">
-  <header><h2>定时生成</h2><p>在每天设定的时间，把上次简报以来命中的文章和补货事件交给 AI 整理成一段文字。没有新内容时跳过，不调用 AI。</p></header>
+  <header><h2>定时生成</h2><p>在每天设定的时间，把上次定时简报以来命中的文章和补货事件交给 AI 整理。没有新内容时跳过，不调用 AI。手动生成不影响这里的区间。</p></header>
   <section class="grid gap-5">
     {{template "switch-field" (dict "Name" "enabled" "Label" "启用定时简报" "Desc" "关闭后仍可在简报页手动生成。" "On" .Digest.Enabled)}}
     {{template "switch-field" (dict "Name" "push" "Label" "生成后推送到 MeoW" "On" .Digest.Push)}}
@@ -77,6 +92,14 @@
   </section>
   <footer class="border-t"><button type="submit" class="btn">保存</button></footer>
 </form>
+
+<section class="card">
+  <header><h2>素材预览</h2><p>下一次定时简报此刻会交给 AI 的原文（不调用 AI）。调提示词时可以对照着看。</p></header>
+  <section class="grid gap-3">
+    <button type="button" class="btn w-fit" data-variant="outline" hx-get="/digests/preview" hx-target="#material-preview" hx-swap="innerHTML">{{template "icon" "search"}}预览素材</button>
+    <div id="material-preview"></div>
+  </section>
+</section>
 </div>
 {{end}}
 {{template "foot" .}}{{end}}

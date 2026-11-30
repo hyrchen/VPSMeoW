@@ -74,7 +74,7 @@ func (s *Server) digestsPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	data := map[string]any{"Digests": list, "Pager": newPager(r, "/digests", pg, size, total), "NextDigest": s.App.NextDigest()}
+	data := map[string]any{"Digests": list, "Pager": newPager(r, "/digests", pg, size, total), "NextDigest": s.App.NextDigest(), "AIReady": s.App.Config().AI.Ready()}
 	if r.Header.Get("HX-Request") == "true" {
 		w.Header().Set("HX-Replace-Url", r.URL.RequestURI())
 		s.render(w, "digest-list", data)
@@ -106,7 +106,7 @@ func (s *Server) digestSettingsPage(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, r, "digest-settings", page{Title: "简报设置", Active: "digests", Tab: "settings", Data: map[string]any{"NextDigest": s.App.NextDigest()}})
 }
 
-// digestNow 立即生成一次汇总。
+// digestNow 立即生成一次汇总：覆盖最近 24 小时，不推送，也不影响定时简报的区间。
 func (s *Server) digestNow(w http.ResponseWriter, r *http.Request) {
 	d, err := s.App.GenerateDigest(r.Context(), "manual")
 	if err != nil {
@@ -114,11 +114,56 @@ func (s *Server) digestNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if d == nil {
-		s.flash(w, true, "上次汇总以来没有新内容")
+		s.flash(w, true, "最近 24 小时没有命中的内容")
 		return
 	}
-	w.Header().Set("HX-Refresh", "true")
-	s.flash(w, true, "已生成")
+	w.Header().Set("HX-Trigger", "history-changed")
+	s.flash(w, true, "已生成，未推送；需要时点卡片上的“推送”")
+}
+
+// digestPush 手动推送或重新推送一份简报。
+func (s *Server) digestPush(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	_, err = s.App.PushDigest(r.Context(), id)
+	w.Header().Set("HX-Trigger", "history-changed") // 推送状态变了，刷新列表
+	if err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	s.flash(w, true, "已推送")
+}
+
+// digestMaterial 返回一份简报当时交给 AI 的素材原文。
+func (s *Server) digestMaterial(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	text, ok, err := s.App.Store.DigestMaterial(r.Context(), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	s.render(w, "digest-material", map[string]any{"Text": text, "Empty": "这份简报生成于旧版本，没有保存素材。"})
+}
+
+// digestPreview 返回下一次定时简报此刻会交给 AI 的素材，不调用 AI。
+func (s *Server) digestPreview(w http.ResponseWriter, r *http.Request) {
+	text, err := s.App.PreviewMaterialText(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.render(w, "digest-material", map[string]any{"Text": text, "Empty": "上次定时简报以来还没有命中的内容，下次定时简报会跳过。"})
 }
 
 // ---- 文章 ----

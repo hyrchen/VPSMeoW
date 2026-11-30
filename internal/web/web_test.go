@@ -81,7 +81,7 @@ func TestPagesRender(t *testing.T) {
 	s, get, _ := testSession(t)
 	ctx := context.Background()
 	now := time.Now()
-	s.App.Store.InsertDigest(ctx, &store.Digest{CreatedAt: now, PeriodStart: now.Add(-time.Hour), PeriodEnd: now, ItemCount: 3, Content: "最新简报正文", Trigger: "schedule", PushStatus: store.PushPending})
+	s.App.Store.InsertDigest(ctx, &store.Digest{CreatedAt: now, PeriodStart: now.Add(-time.Hour), PeriodEnd: now, ItemCount: 3, Content: "最新简报正文", Trigger: "schedule", PushStatus: store.PushPending, Material: "素材原文XYZ", Model: "deepseek-chat", PromptTokens: 900, CompletionTokens: 100})
 	s.App.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 1, Type: "restock", TS: now, ProductID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", Price: "$12.5/月", Matched: true, MatchReason: "DMIT 整家", PushStatus: store.PushSent})
 	s.App.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 2, Type: "soldout", TS: now, ProductID: "dmit:2", Merchant: "dmit", MerchantName: "DMIT", Name: "HKG.Lite", Matched: true, MatchReason: "DMIT 整家（售罄不推送）", PushStatus: store.PushNone})
 	s.App.UpdateConfig(ctx, func(c *config.Config) error {
@@ -100,8 +100,14 @@ func TestPagesRender(t *testing.T) {
 			t.Errorf("总览不应再包含 %q", gone)
 		}
 	}
-	if d := get("/digests"); !strings.Contains(d, "最新简报正文") || !strings.Contains(d, "立即生成") {
+	if d := get("/digests"); !strings.Contains(d, "最新简报正文") || !strings.Contains(d, "立即生成") || !strings.Contains(d, "deepseek-chat · 1000 tokens") || !strings.Contains(d, "查看素材") {
 		t.Error("简报历史页缺内容")
+	}
+	if m := get("/digests/1/material"); !strings.Contains(m, "素材原文XYZ") || strings.Contains(m, "<html") {
+		t.Errorf("素材片段错误: %.200s", m)
+	}
+	if p := get("/digests/preview"); !strings.Contains(p, "下次定时简报会跳过") {
+		t.Errorf("无素材时预览应提示: %.200s", p)
 	}
 	if rows := get("/status/rows"); !strings.HasPrefix(strings.TrimSpace(rows), `<tbody id="status-rows"`) || !strings.Contains(rows, "StockPing") || strings.Contains(rows, "<html") {
 		t.Errorf("接口状态片段错误: %.200s", rows)
@@ -339,5 +345,18 @@ func TestHistoryPagingDeleteAndKeepDays(t *testing.T) {
 	}
 	if !strings.Contains(get("/items/history"), "永久保存") || !strings.Contains(get("/stock/history"), "保留 14 天") {
 		t.Error("页面说明应反映保存天数")
+	}
+}
+
+// 简报正文按纯文本转义后再加链接与小节标签，模型输出里的 HTML 不能生效。
+func TestDigestHTML(t *testing.T) {
+	got := string(digestHTML("【值得买】\n<script>x</script> https://a.com/p?q=1&r=2）"))
+	for _, want := range []string{`<strong class="font-semibold">【值得买】</strong>`, "&lt;script&gt;", `href="https://a.com/p?q=1&amp;r=2"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("缺少 %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "<script>") || strings.Contains(got, "）\"") {
+		t.Errorf("转义或链接边界错误:\n%s", got)
 	}
 }
