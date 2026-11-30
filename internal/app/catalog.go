@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hyrchen/VPSMeoW/internal/source"
+	"github.com/hyrchen/VPSMeoW/internal/store"
 )
 
 // 商家与产品目录：低频（默认 30 分钟）整体拉取一次并存入 SQLite，重启后直接读缓存，
@@ -82,7 +83,7 @@ func (a *App) RefreshCatalog(ctx context.Context) error {
 	prev := a.CatalogSnapshot()
 	a.catalog.set(cat)
 	a.Log("info", "stock", fmt.Sprintf("目录已刷新：%d 个商家、%d 个产品", len(merchants), len(products)))
-	a.notifyNewProducts(ctx, prev, cat)
+	a.recordNewProducts(ctx, prev, cat)
 	return nil
 }
 
@@ -105,36 +106,76 @@ func newProducts(prev, next *Catalog, merchants []string) map[string][]source.Pr
 	return out
 }
 
-// notifyNewProducts 对启用的整家补货规则覆盖的商家，推送目录刷新时新出现的套餐（每个商家一条）。
-// 新套餐若之后发生补货，仍按补货事件正常推送；这里只补上“直接上架、没有补货事件”的情况。
-func (a *App) notifyNewProducts(ctx context.Context, prev, next *Catalog) {
+// recordNewProducts 把目录刷新时新出现、且被启用的整家补货规则覆盖的套餐记成“新上架”事件，
+// 进入补货历史；需要推送时走补货的推送队列（每个商家合并一条，失败后按补货事件的规则重试）。
+// 新套餐若之后发生补货，仍按补货事件正常推送；这里补上“直接上架、没有补货事件”的情况。
+func (a *App) recordNewProducts(ctx context.Context, prev, next *Catalog) {
 	cfg := a.Config()
-	if !cfg.Stock.Enabled || cfg.Meow.Nickname == "" {
+	if !cfg.Stock.Enabled {
 		return
 	}
+	// 记下每家整家商家对应的规则名，作为命中原因。
+	ruleOf := map[string][]string{}
 	var merchants []string
 	for _, r := range cfg.StockRules {
-		if r.Enabled {
-			merchants = append(merchants, r.Merchants...)
+		if !r.Enabled {
+			continue
+		}
+		for _, m := range r.Merchants {
+			if !slices.Contains(merchants, m) {
+				merchants = append(merchants, m)
+			}
+			ruleOf[m] = append(ruleOf[m], r.Name)
 		}
 	}
 	added := newProducts(prev, next, merchants)
+	if len(added) == 0 {
+		return
+	}
 	names := map[string]string{}
 	for _, m := range next.Merchants {
 		names[m.ID] = m.Name
 	}
+	now := time.Now()
+	var toPush []*store.StockEvent
 	for _, mid := range slices.Sorted(maps.Keys(added)) {
-		name := names[mid]
-		if name == "" {
-			name = mid
+		for _, p := range added[mid] {
+			name := p.MerchantName
+			if name == "" {
+				name = names[mid]
+			}
+			if name == "" {
+				name = mid
+			}
+			rec := &store.StockEvent{
+				Type: "new", TS: now, ProductID: p.ID, Merchant: mid, MerchantName: name,
+				Line: p.Line, Name: p.Name, SpecText: p.SpecText, URL: p.URL, Price: p.PriceText(),
+				StockQty: p.StockQty, InStock: p.InStock,
+				Matched: true, MatchReason: strings.Join(ruleOf[mid], "、"), PushStatus: store.PushNone,
+			}
+			if cfg.Meow.Nickname != "" {
+				rec.PushStatus = store.PushPending
+			}
+			if err := a.Store.InsertLocalStockEvent(ctx, rec); err != nil {
+				a.Log("error", "stock", "记录新上架失败："+err.Error())
+				continue
+			}
+			a.Hub.Publish(Event{Kind: "stock", ID: rec.Seq})
+			if rec.PushStatus == store.PushPending {
+				toPush = append(toPush, rec)
+			}
 		}
-		msg := FormatNewProducts(name, added[mid], cfg.Meow.ShowLink)
-		if err := a.Meow.Send(ctx, cfg.Meow.Nickname, msg); err != nil {
-			a.Log("error", "stock", "新上架推送失败 "+msg.Title+"，"+err.Error())
-			continue
-		}
-		a.Log("info", "stock", "推送成功 "+msg.Title)
 	}
+	a.Log("info", "stock", fmt.Sprintf("发现新上架套餐 %d 个", countProducts(added)))
+	a.pushStockBatch(ctx, toPush)
+}
+
+func countProducts(m map[string][]source.Product) int {
+	n := 0
+	for _, v := range m {
+		n += len(v)
+	}
+	return n
 }
 
 // runCatalog 按固定周期预取目录；有缓存且未过期时启动后不立即请求。

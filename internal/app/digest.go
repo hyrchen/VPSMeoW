@@ -262,7 +262,7 @@ func buildMaterial(start, end time.Time, items []*store.Item, events []*store.St
 		m.events += l.events
 	}
 	if len(lines) > 0 {
-		b.WriteString("【补货事件】\n")
+		b.WriteString("【补货与新上架】\n")
 		if m.omitStocks > 0 {
 			fmt.Fprintf(&b, "（另有 %d 个产品的较早变化因篇幅省略）\n", m.omitStocks)
 		}
@@ -328,6 +328,8 @@ func stockLines(events []*store.StockEvent) []stockLine {
 		e        *store.StockEvent
 		restocks int
 		n        int
+		isNew    bool // 期间内新上架
+		newStock bool // 新上架时有货
 	}
 	order := []string{}
 	m := map[string]*agg{}
@@ -338,30 +340,53 @@ func stockLines(events []*store.StockEvent) []stockLine {
 			m[e.ProductID] = g
 			order = append(order, e.ProductID)
 		}
-		g.e = e
 		g.n++
+		if e.Type == "new" {
+			// 新上架只记标记，不覆盖最后状态：之后若有补货 / 售罄，以那些为准。
+			g.isNew, g.newStock = true, e.InStock
+			if g.e == nil {
+				g.e = e
+			}
+			continue
+		}
+		g.e = e
 		if e.Type == "restock" {
 			g.restocks++
 		}
 	}
-	// 截断时保留最新的：按最后一条事件的 seq 排序，而不是按首次出现。
-	slices.SortStableFunc(order, func(x, y string) int { return cmp.Compare(m[x].e.Seq, m[y].e.Seq) })
+	// 截断时保留最新的：按最后一条事件的时间排序（新上架为本地事件，序号与上游不在同一条线上）。
+	slices.SortStableFunc(order, func(x, y string) int {
+		if c := m[x].e.TS.Compare(m[y].e.TS); c != 0 {
+			return c
+		}
+		return cmp.Compare(m[x].e.Seq, m[y].e.Seq)
+	})
 	var out []stockLine
 	for _, id := range order {
 		g := m[id]
 		state := "目前有货"
-		if g.e.Type == "soldout" {
+		switch {
+		case g.e.Type == "soldout":
 			state = "已售罄"
 			if g.e.InStockSec != nil {
 				state += "（本次有货 " + humanDuration(time.Duration(*g.e.InStockSec)*time.Second) + "）"
 			}
+		case g.e.Type == "new" && !g.newStock:
+			state = "暂无货"
 		}
 		desc := joinNonEmpty(" ", g.e.SpecText, g.e.Price)
 		if desc != "" {
 			desc = " " + desc
 		}
-		out = append(out, stockLine{events: g.n, text: fmt.Sprintf("- %s %s%s：补货 %d 次，%s，最后变化 %s %s",
-			g.e.MerchantName, g.e.Name, desc, g.restocks, state, g.e.TS.In(CST).Format("01-02 15:04"), g.e.URL)})
+		what := fmt.Sprintf("补货 %d 次", g.restocks)
+		if g.isNew {
+			what = "新上架"
+			if g.restocks > 0 {
+				what += fmt.Sprintf("，补货 %d 次", g.restocks)
+			}
+		}
+		out = append(out, stockLine{events: g.n, text: fmt.Sprintf("- %s %s%s：%s，%s，最后变化 %s %s",
+			g.e.MerchantName, g.e.Name, desc, what, state, g.e.TS.In(CST).Format("01-02 15:04"), g.e.URL)})
 	}
 	return out
 }

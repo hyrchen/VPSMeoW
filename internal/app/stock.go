@@ -322,7 +322,8 @@ func planStockPushes(recs []*store.StockEvent) []stockPush {
 		for _, r := range g {
 			products[r.ProductID] = true
 		}
-		if len(products) >= mergeMin {
+		// 新上架每个商家一条，不论几款都合并。
+		if len(products) >= mergeMin || k.typ == "new" {
 			out = append(out, stockPush{events: g})
 			continue
 		}
@@ -343,9 +344,12 @@ func (a *App) pushStockBatch(ctx context.Context, recs []*store.StockEvent) {
 			return
 		}
 		var msg notify.Message
-		if len(p.events) == 1 {
+		switch {
+		case p.events[0].Type == "new":
+			msg = FormatNewProducts(p.events, cfg.Meow.ShowLink)
+		case len(p.events) == 1:
 			msg = FormatStock(p.events[0], cfg.Meow.ShowLink)
-		} else {
+		default:
 			msg = FormatStockGroup(p.events, cfg.Meow.ShowLink)
 		}
 		err := a.Meow.Send(ctx, cfg.Meow.Nickname, msg)
@@ -437,40 +441,44 @@ func FormatStockGroup(recs []*store.StockEvent, showLink bool) notify.Message {
 	return notify.Message{Category: notify.CatStock, Title: title, Body: strings.Join(lines, "\n"), URL: first.URL, ImgURL: img}
 }
 
-// FormatNewProducts 生成整家规则覆盖的商家新上架套餐的推送，最多列出 mergeShown 个。
-// 标题“🆕 商家 新上架 N 个套餐”（单个时为“🆕 商家 新上架｜套餐”），每行“套餐 · 配置 · 价格 · 有货/售罄”。
-func FormatNewProducts(merchant string, products []source.Product, showLink bool) notify.Message {
-	title := fmt.Sprintf("🆕 %s 新上架 %d 个套餐", merchant, len(products))
-	if len(products) == 1 {
-		title = fmt.Sprintf("🆕 %s 新上架｜%s", merchant, products[0].Name)
+// FormatNewProducts 生成同一商家新上架套餐的推送，最多列出 mergeShown 个。
+// 标题“🆕 商家 新上架 N 个套餐”（单个时为“🆕 商家 新上架｜套餐”），每行“套餐 · 配置 · 价格 · 有货/暂无货”。
+func FormatNewProducts(recs []*store.StockEvent, showLink bool) notify.Message {
+	first := recs[0]
+	title := fmt.Sprintf("🆕 %s 新上架 %d 个套餐", first.MerchantName, len(recs))
+	if len(recs) == 1 {
+		title = fmt.Sprintf("🆕 %s 新上架｜%s", first.MerchantName, first.Name)
 	}
 	var lines []string
-	for i, p := range products {
+	img := notify.IconSoldout
+	for i, r := range recs {
+		if r.InStock {
+			img = notify.IconRestock
+		}
 		if i == mergeShown {
-			lines = append(lines, fmt.Sprintf("……另有 %d 个", len(products)-mergeShown))
-			break
+			lines = append(lines, fmt.Sprintf("……另有 %d 个", len(recs)-mergeShown))
+			continue
+		}
+		if i > mergeShown {
+			continue
 		}
 		state := "暂无货"
-		if p.InStock {
+		if r.InStock {
 			state = "有货"
 		}
-		line := joinNonEmpty(" · ", p.SpecText, p.PriceText(), state)
-		if len(products) > 1 {
-			line = joinNonEmpty(" · ", p.Name, line)
+		line := joinNonEmpty(" · ", r.SpecText, r.Price, state)
+		if len(recs) > 1 {
+			line = joinNonEmpty(" · ", r.Name, line)
 		}
-		if showLink && p.URL != "" {
-			line += "\n" + p.URL
+		if showLink && r.URL != "" {
+			line += "\n" + r.URL
 		}
 		lines = append(lines, line)
 	}
-	img := notify.IconSoldout
-	for _, p := range products {
-		if p.InStock {
-			img = notify.IconRestock
-			break
-		}
+	if time.Since(first.TS) > pushDelayNote {
+		lines = append(lines, "⏳ 延迟推送，发现于 "+first.TS.In(CST).Format("01-02 15:04"))
 	}
-	return notify.Message{Category: notify.CatStock, Title: title, Body: strings.Join(lines, "\n"), URL: products[0].URL, ImgURL: img}
+	return notify.Message{Category: notify.CatStock, Title: title, Body: strings.Join(lines, "\n"), URL: first.URL, ImgURL: img}
 }
 
 func humanDuration(d time.Duration) string {

@@ -130,13 +130,13 @@
 {{define "stock-row"}}
 <tr>
   <td class="ps-4 text-muted-foreground tabular-nums" title="{{fmtFull .TS}}">{{fmtTime .TS}}</td>
-  <td>{{if eq .Type "restock"}}<span class="badge" data-variant="success">补货</span>{{else}}<span class="badge" data-variant="secondary">售罄</span>{{end}}</td>
+  <td>{{if eq .Type "restock"}}<span class="badge" data-variant="success">补货</span>{{else if eq .Type "new"}}<span class="badge" data-variant="primary" title="{{if .InStock}}上架时有货{{else}}上架时暂无货{{end}}">新上架</span>{{else}}<span class="badge" data-variant="secondary">售罄</span>{{end}}</td>
   <td class="font-medium">{{.MerchantName}}</td>
   <td class="whitespace-normal">
     {{if .URL}}<a class="hover:underline" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{else}}{{.Name}}{{end}}
     <div class="text-xs text-muted-foreground">{{.SpecText}}{{with .Price}} · {{.}}{{end}}{{with lineLabel .Line}} · {{.}}{{end}}</div>
   </td>
-  <td class="max-w-64 whitespace-normal text-xs text-muted-foreground">{{if .StockQty}}剩 {{deref .StockQty}} · {{end}}{{if .InStockSec}}有货 {{dur .InStockSec}} · {{end}}{{.MatchReason}}</td>
+  <td class="max-w-64 whitespace-normal text-xs text-muted-foreground">{{if eq .Type "new"}}{{if .InStock}}上架时有货{{else}}上架时暂无货{{end}} · {{end}}{{if .StockQty}}剩 {{deref .StockQty}} · {{end}}{{if .InStockSec}}有货 {{dur .InStockSec}} · {{end}}{{.MatchReason}}</td>
   <td class="pe-4">
     {{if eq .PushStatus "sent"}}<span class="badge" data-variant="success">已推送</span>
     {{else if eq .PushStatus "pending"}}<span class="badge" data-variant="warning" title="{{.PushError}}">待推送</span>
@@ -163,14 +163,14 @@
 {{else}}
   {{if or .Query.Merchant .Query.Type .Query.Q}}{{template "empty" (dict "Icon" "search" "Title" "没有符合筛选条件的记录" "Desc" "换个商家或关键词试试。")}}
   {{else if eq .Query.View "all"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有收到补货事件" "Desc" "只有启用的规则涉及的商家才会请求事件。")}}
-  {{else if eq .Query.View "matched"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有命中规则的补货事件" "Desc" "规则覆盖的套餐发生补货或售罄时会出现在这里。")}}
+  {{else if eq .Query.View "matched"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有命中规则的补货事件" "Desc" "规则覆盖的套餐补货、售罄或新上架时会出现在这里。")}}
   {{else}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有推送过补货通知" "Desc" "可以把范围切换到“命中规则”或“全部事件”看看。")}}{{end}}
 {{end}}
 </div>
 {{end}}
 
 {{define "stock-history"}}{{template "head" .}}
-{{template "page-title" (dict "Title" "补货" "Desc" "收到的补货与售罄事件，保留 7 天。")}}
+{{template "page-title" (dict "Title" "补货" "Desc" "收到的补货、售罄事件，以及整家规则覆盖的商家新上架的套餐，保留 7 天。")}}
 {{template "stock-nav" .Tab}}
 {{with .Data}}
 <form class="toolbar mb-4 flex flex-wrap items-center gap-2" hx-get="/stock/history" hx-target="#stock-list" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" onsubmit="return false">
@@ -184,9 +184,10 @@
     {{range .Merchants}}<option value="{{.ID}}" {{if eq $.Data.Query.Merchant .ID}}selected{{end}}>{{.Name}}</option>{{end}}
   </select>
   <select class="select h-9 w-auto" name="type" aria-label="事件类型">
-    <option value="">补货与售罄</option>
+    <option value="">全部类型</option>
     <option value="restock" {{if eq .Query.Type "restock"}}selected{{end}}>只看补货</option>
     <option value="soldout" {{if eq .Query.Type "soldout"}}selected{{end}}>只看售罄</option>
+    <option value="new" {{if eq .Query.Type "new"}}selected{{end}}>只看新上架</option>
   </select>
   <input class="input h-9 min-w-48 flex-1" type="search" name="q" placeholder="搜索套餐、产品线、配置" value="{{.Query.Q}}" aria-label="搜索">
 </form>

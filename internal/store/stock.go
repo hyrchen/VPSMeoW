@@ -9,8 +9,9 @@ import (
 )
 
 type StockEvent struct {
-	Seq          int64
-	Type         string // restock | soldout
+	Seq int64
+	// Type：restock | soldout 来自 StockPing 事件；new 为目录刷新时发现的新上架套餐（本地生成，Seq 为负数）。
+	Type         string
 	TS           time.Time
 	ProductID    string
 	Merchant     string
@@ -20,9 +21,11 @@ type StockEvent struct {
 	SpecText     string
 	URL          string
 	// Price 为价格文本（如 "¥120/月"），来自 StockPing；旧数据或上游未提供时为空。
-	Price       string
-	StockQty    *int64
-	InStockSec  *int64
+	Price      string
+	StockQty   *int64
+	InStockSec *int64
+	// InStock：新上架时是否有货（只对 new 有意义；补货 / 售罄的状态由 Type 表示）。
+	InStock     bool
 	Matched     bool
 	MatchReason string
 	// Picked：补货规则里单独选中了这款套餐（不是整家选中），推送时不与同商家其他套餐合并。
@@ -33,14 +36,14 @@ type StockEvent struct {
 	Received time.Time
 }
 
-const stockCols = `seq, type, ts, product_id, merchant, merchant_name, line, name, spec_text, url, price, stock_qty, in_stock_sec, matched, match_reason, picked, push_status, push_error, received`
+const stockCols = `seq, type, ts, product_id, merchant, merchant_name, line, name, spec_text, url, price, stock_qty, in_stock_sec, in_stock, matched, match_reason, picked, push_status, push_error, received`
 
 func scanStock(row interface{ Scan(...any) error }) (*StockEvent, error) {
 	var e StockEvent
 	var ts, recv int64
 	var qty, sec sql.NullInt64
 	if err := row.Scan(&e.Seq, &e.Type, &ts, &e.ProductID, &e.Merchant, &e.MerchantName, &e.Line, &e.Name, &e.SpecText, &e.URL, &e.Price,
-		&qty, &sec, &e.Matched, &e.MatchReason, &e.Picked, &e.PushStatus, &e.PushError, &recv); err != nil {
+		&qty, &sec, &e.InStock, &e.Matched, &e.MatchReason, &e.Picked, &e.PushStatus, &e.PushError, &recv); err != nil {
 		return nil, err
 	}
 	e.TS, e.Received = time.Unix(ts, 0), time.Unix(recv, 0)
@@ -58,14 +61,26 @@ func (s *Store) InsertStockEvent(ctx context.Context, e *StockEvent) (bool, erro
 	if e.Received.IsZero() {
 		e.Received = time.Now()
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO stock_events(`+stockCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO stock_events(`+stockCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.Seq, e.Type, e.TS.Unix(), e.ProductID, e.Merchant, e.MerchantName, e.Line, e.Name, e.SpecText, e.URL, e.Price,
-		e.StockQty, e.InStockSec, e.Matched, e.MatchReason, e.Picked, e.PushStatus, e.PushError, e.Received.Unix())
+		e.StockQty, e.InStockSec, e.InStock, e.Matched, e.MatchReason, e.Picked, e.PushStatus, e.PushError, e.Received.Unix())
 	if err != nil {
 		return false, fmt.Errorf("写入库存事件失败: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// InsertLocalStockEvent 写入本地生成的事件（新上架）：StockPing 的序号为正数，本地事件取负数序号，
+// 两者不会冲突。调用方只有目录刷新一个协程，无需额外加锁。
+func (s *Store) InsertLocalStockEvent(ctx context.Context, e *StockEvent) error {
+	var minSeq int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(seq), 0) FROM stock_events`).Scan(&minSeq); err != nil {
+		return fmt.Errorf("分配本地事件序号失败: %w", err)
+	}
+	e.Seq = min(minSeq, 0) - 1
+	_, err := s.InsertStockEvent(ctx, e)
+	return err
 }
 
 func (s *Store) UpdateStockPush(ctx context.Context, seq int64, status, pushErr string) error {
@@ -95,13 +110,16 @@ type StockQuery struct {
 	// View：pushed（默认，已推送）| matched（命中规则，含冷却、过期等未推送的）| all（收到的全部事件）
 	View     string
 	Merchant string
-	Type     string // restock | soldout，空为全部
+	Type     string // restock | soldout | new，空为全部
 	Q        string // 搜索套餐名、产品线、配置、商家名
-	Before   int64  // 分页游标：seq < Before
-	Limit    int
+	// 分页游标：上一页最后一条的事件时间与序号，取 (ts, seq) 更早的。BeforeTS 为 0 表示第一页。
+	BeforeTS  int64
+	BeforeSeq int64
+	Limit     int
 }
 
-// ListStockEvents 按筛选条件返回补货历史，按 seq 倒序。
+// ListStockEvents 按筛选条件返回补货历史，按事件时间倒序（同一时间再按序号）。
+// 不只按序号排：本地生成的新上架事件序号为负数，和 StockPing 的序号不在同一条时间线上。
 func (s *Store) ListStockEvents(ctx context.Context, q StockQuery) ([]*StockEvent, error) {
 	var where []string
 	var args []any
@@ -125,9 +143,9 @@ func (s *Store) ListStockEvents(ctx context.Context, q StockQuery) ([]*StockEven
 		where = append(where, "(name LIKE ? OR line LIKE ? OR spec_text LIKE ? OR merchant_name LIKE ?)")
 		args = append(args, like, like, like, like)
 	}
-	if q.Before > 0 {
-		where = append(where, "seq < ?")
-		args = append(args, q.Before)
+	if q.BeforeTS > 0 {
+		where = append(where, "(ts < ? OR (ts = ? AND seq < ?))")
+		args = append(args, q.BeforeTS, q.BeforeTS, q.BeforeSeq)
 	}
 	sqlText := `SELECT ` + stockCols + ` FROM stock_events`
 	if len(where) > 0 {
@@ -136,7 +154,7 @@ func (s *Store) ListStockEvents(ctx context.Context, q StockQuery) ([]*StockEven
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
-	sqlText += " ORDER BY seq DESC LIMIT ?"
+	sqlText += " ORDER BY ts DESC, seq DESC LIMIT ?"
 	args = append(args, q.Limit)
 	return s.queryStock(ctx, sqlText, args...)
 }

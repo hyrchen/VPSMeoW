@@ -462,8 +462,101 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 	if len(m.sent()) != 1 {
 		t.Error("没有新套餐时不应再推送")
 	}
-	msg := FormatNewProducts("DMIT", products[2:3], false)
+	// 新上架记入补货历史：两条 new 事件，负数序号，已推送，带规则名与上架时的库存状态。
+	news, err := a.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Type: "new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(news) != 2 || news[0].Seq >= 0 || news[0].PushStatus != store.PushSent || news[0].MatchReason != "DMIT 整家" {
+		t.Fatalf("新上架历史 = %+v", news)
+	}
+	var hkg *store.StockEvent
+	for _, e := range news {
+		if e.ProductID == "dmit:2" {
+			hkg = e
+		}
+	}
+	if hkg == nil || !hkg.InStock || hkg.SpecText != "1C1G" {
+		t.Errorf("新上架字段 = %+v", hkg)
+	}
+	msg := FormatNewProducts([]*store.StockEvent{hkg}, false)
 	if msg.Title != "🆕 DMIT 新上架｜HKG" || !strings.Contains(msg.Body, "有货") {
 		t.Errorf("单个新上架格式 = %+v", msg)
+	}
+
+	// 推送失败时进入待推送，恢复后按补货的重试逻辑补推。
+	m.mu.Lock()
+	m.fail = true
+	m.mu.Unlock()
+	products = append(products, source.Product{ID: "dmit:4", Merchant: "dmit", Name: "SJC"})
+	if err := a.RefreshCatalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pending, _ := a.Store.PendingStockEvents(ctx)
+	if len(pending) != 1 || pending[0].ProductID != "dmit:4" {
+		t.Fatalf("推送失败的新上架应待重试: %+v", pending)
+	}
+	m.mu.Lock()
+	m.fail = false
+	m.mu.Unlock()
+	a.retryPendingStock(ctx)
+	if got := m.sent(); len(got) != 2 || got[1] != "🆕 DMIT 新上架｜SJC" {
+		t.Errorf("重试后推送 = %v", got)
+	}
+}
+
+// 补货历史按事件时间排序翻页：本地新上架（负序号）与 StockPing 事件按时间交错，翻页不重复不遗漏。
+func TestStockHistoryOrderAndPaging(t *testing.T) {
+	a, _ := newTestApp(t)
+	ctx := context.Background()
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for i, typ := range []string{"restock", "new", "soldout", "new", "restock"} {
+		e := &store.StockEvent{Type: typ, TS: base.Add(time.Duration(i) * time.Minute), ProductID: fmt.Sprint("p", i), Merchant: "m", MerchantName: "M", Name: fmt.Sprint("套餐", i)}
+		if typ == "new" {
+			if err := a.Store.InsertLocalStockEvent(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			e.Seq = int64(100 + i)
+			a.Store.InsertStockEvent(ctx, e)
+		}
+	}
+	var got []string
+	q := store.StockQuery{View: "all", Limit: 2}
+	for range 4 {
+		page, err := a.Store.ListStockEvents(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range page {
+			got = append(got, e.Name)
+		}
+		if len(page) < q.Limit {
+			break
+		}
+		last := page[len(page)-1]
+		q.BeforeTS, q.BeforeSeq = last.TS.Unix(), last.Seq
+	}
+	if strings.Join(got, ",") != "套餐4,套餐3,套餐2,套餐1,套餐0" {
+		t.Errorf("翻页顺序 = %v", got)
+	}
+}
+
+// 简报素材：新上架的套餐写“新上架”，之后补货的照常计次；不写成“补货 0 次”。
+func TestStockLinesNewListing(t *testing.T) {
+	now := time.Now()
+	lines := stockLines([]*store.StockEvent{
+		{Seq: -1, Type: "new", TS: now.Add(-3 * time.Minute), ProductID: "a", MerchantName: "M", Name: "A"},
+		{Seq: -2, Type: "new", TS: now.Add(-2 * time.Minute), ProductID: "b", MerchantName: "M", Name: "B", InStock: true},
+		{Seq: 10, Type: "restock", TS: now.Add(-time.Minute), ProductID: "a", MerchantName: "M", Name: "A"},
+	})
+	if len(lines) != 2 {
+		t.Fatalf("lines = %+v", lines)
+	}
+	if !strings.Contains(lines[0].text, "M B：新上架，目前有货") {
+		t.Errorf("新上架有货 = %q", lines[0].text)
+	}
+	if !strings.Contains(lines[1].text, "M A：新上架，补货 1 次，目前有货") {
+		t.Errorf("新上架后补货 = %q", lines[1].text)
 	}
 }

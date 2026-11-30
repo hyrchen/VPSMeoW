@@ -134,6 +134,10 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	// in_stock：新上架事件发现时是否有货。
+	if _, err := addColumn(db, "stock_events", "in_stock", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
 	// 旧版用非标准状态 failed 表示简报推送失败且从不重试；这些早已过时，统一标为放弃。
 	if _, err = db.Exec(`UPDATE digests SET push_status = 'dropped' WHERE push_status = 'failed'`); err != nil {
 		return err

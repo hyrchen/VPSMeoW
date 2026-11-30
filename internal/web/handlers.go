@@ -430,10 +430,13 @@ const stockPageSize = 50
 
 func parseStockQuery(r *http.Request) store.StockQuery {
 	q := r.URL.Query()
-	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
+	// before 形如“时间戳_序号”（本地事件的序号为负数）。
+	ts, seq, _ := strings.Cut(q.Get("before"), "_")
+	beforeTS, _ := strconv.ParseInt(ts, 10, 64)
+	beforeSeq, _ := strconv.ParseInt(seq, 10, 64)
 	return store.StockQuery{
 		View: q.Get("view"), Merchant: q.Get("merchant"), Type: q.Get("type"),
-		Q: strings.TrimSpace(q.Get("q")), Before: before, Limit: stockPageSize,
+		Q: strings.TrimSpace(q.Get("q")), BeforeTS: beforeTS, BeforeSeq: beforeSeq, Limit: stockPageSize,
 	}
 }
 
@@ -445,13 +448,14 @@ func (s *Server) stockHistory(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	var next int64
+	var next string
 	if len(events) == q.Limit {
-		next = events[len(events)-1].Seq
+		last := events[len(events)-1]
+		next = fmt.Sprintf("%d_%d", last.TS.Unix(), last.Seq)
 	}
 	data := map[string]any{"Events": events, "Next": next, "Query": q}
 	if r.Header.Get("HX-Request") == "true" {
-		if q.Before > 0 {
+		if q.BeforeTS > 0 {
 			s.render(w, "stock-rows", data)
 			return
 		}
