@@ -157,11 +157,9 @@ func TestPagesRender(t *testing.T) {
 	if !strings.Contains(hist, "LAX.Pro") || strings.Contains(hist, "HKG.Lite") {
 		t.Error("补货历史默认只显示已推送的")
 	}
-	// 未推送：规则涉及但没推出去的（HKG.Lite 售罄不推送），不含已推送的 LAX.Pro；旧地址 view=matched 同样处理。
-	for _, v := range []string{"unpushed", "matched"} {
-		if u := get("/stock/history?view=" + v); !strings.Contains(u, "HKG.Lite") || strings.Contains(u, "LAX.Pro") {
-			t.Errorf("view=%s 应只显示未推送的 HKG.Lite", v)
-		}
+	// 未推送：规则涉及但没推出去的（HKG.Lite 售罄不推送），不含已推送的 LAX.Pro。
+	if u := get("/stock/history?view=unpushed"); !strings.Contains(u, "HKG.Lite") || strings.Contains(u, "LAX.Pro") {
+		t.Error("view=unpushed 应只显示未推送的 HKG.Lite")
 	}
 	if all := get("/stock/history?view=all&type=soldout"); !strings.Contains(all, "HKG.Lite") || strings.Contains(all, "LAX.Pro") {
 		t.Error("筛选全部事件里的售罄应只显示 HKG.Lite")
@@ -296,18 +294,6 @@ func TestChangePasswordRequiresCurrent(t *testing.T) {
 	}
 	if c, _ := s.loadCredential(context.Background()); c.User != "root" {
 		t.Errorf("用户名未更新: %s", c.User)
-	}
-}
-
-func TestOldURLsRedirect(t *testing.T) {
-	s := newTestServer(t)
-	h := s.Handler()
-	for from, to := range map[string]string{"/status": "/", "/settings": "/", "/stock/watch": "/stock", "/items/list": "/items/history", "/stock/m/dmit": "/stock/rules/new"} {
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, from, nil))
-		if w.Code != http.StatusMovedPermanently || w.Header().Get("Location") != to {
-			t.Errorf("%s 应跳转到 %s，得到 %d %s", from, to, w.Code, w.Header().Get("Location"))
-		}
 	}
 }
 

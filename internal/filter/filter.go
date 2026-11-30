@@ -19,7 +19,7 @@ func lowerContains(text, sub string) bool {
 	return strings.Contains(text, strings.ToLower(strings.TrimSpace(sub)))
 }
 
-// MatchItem 判断一篇文章是否满足一条规则的条件。规则语义沿用 SeedMeow：
+// MatchItem 判断一篇文章是否满足一条规则的条件。
 // 版块过滤与屏蔽词可否决一切；关键词 / 组合词 / 正则 / 作者 / 版块推送为“或”关系。
 // passAll 时跳过正向条件，直接视为命中。
 func MatchItem(it source.Item, r config.Rules, passAll bool) Result {
@@ -118,12 +118,11 @@ func MatchRules(src string, it source.Item, rules []config.ItemRule) ItemMatch {
 	return m
 }
 
-// Conditions 从命中原因里去掉规则名和“全部接收”，只留命中的条件，并去重。
-// 旧版记录（没有规则名）原样处理。
+// Conditions 从命中原因里去掉规则名，只留命中的条件，并去重。
 func Conditions(reason string) string {
 	var out []string
 	for _, p := range strings.Split(reason, " | ") {
-		if p == "" || p == "全部接收" || strings.HasPrefix(p, "规则:") || slices.Contains(out, p) {
+		if p == "" || strings.HasPrefix(p, "规则:") || slices.Contains(out, p) {
 			continue
 		}
 		out = append(out, p)
@@ -135,7 +134,7 @@ func Conditions(reason string) string {
 // 有命中条件的规则只显示条件（条件本来就属于该规则，不再重复规则名），
 // 全部接收的规则没有条件可列，显示“规则名（全部接收）”；相同的条件只出现一次。
 // "规则:NodeSeek 规则 | 关键词:红包" → "红包（关键词）"；"规则:MeowVPS 全部文章" → "MeowVPS 全部文章（全部接收）"。
-// 旧版记录（没有规则名）按 Describe 处理。
+// 不以规则名开头的原因（如“未命中任何规则”）按 Describe 处理。
 func Explain(reason string) string {
 	if !strings.HasPrefix(reason, "规则:") {
 		return Describe(reason)
@@ -166,7 +165,7 @@ func Explain(reason string) string {
 			rule = name
 			continue
 		}
-		if p != "" && p != "全部接收" {
+		if p != "" {
 			conds = append(conds, p)
 		}
 	}
@@ -176,7 +175,7 @@ func Explain(reason string) string {
 
 // Describe 把存储的命中原因转成易读的文字，供页面和推送共用：
 // "规则:默认 | 关键词:补货,库存 | 组合词:家+人" → "默认（规则）；补货、库存（关键词）；家+人（组合词）"。
-// 存储格式保持不变，旧记录无需迁移；没有“类型:值”结构的原因（如“版块过滤”）原样返回。
+// 没有“类型:值”结构的原因（如“版块过滤”）原样返回。
 func Describe(reason string) string {
 	parts := strings.Split(reason, " | ")
 	for i, p := range parts {

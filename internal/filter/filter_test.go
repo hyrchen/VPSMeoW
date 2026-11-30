@@ -62,7 +62,6 @@ func TestExplain(t *testing.T) {
 		"规则:MeowVPS 全部文章":                          "MeowVPS 全部文章（全部接收）",
 		"规则:a | 关键词:补货 | 规则:b | 关键词:补货,库存 | 规则:全收": "补货（关键词）；补货、库存（关键词）；全收（全部接收）",
 		"规则:a | 关键词:补货 | 规则:b | 关键词:补货":            "补货（关键词）",
-		"关键词:补货":  "补货（关键词）",
 		"版块过滤":    "版块过滤",
 		"未命中任何规则": "未命中任何规则",
 	}
@@ -79,9 +78,6 @@ func TestConditions(t *testing.T) {
 	}
 	if got := Conditions("规则:全收"); got != "" {
 		t.Errorf("只有规则名时应为空，得到 %q", got)
-	}
-	if got := Conditions("全部接收"); got != "" {
-		t.Errorf("旧版全部接收应为空，得到 %q", got)
 	}
 }
 

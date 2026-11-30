@@ -1,0 +1,13 @@
+services:
+  vpsmeow:
+    image: ghcr.io/hyrchen/vpsmeow:latest
+    container_name: vpsmeow
+    ports:
+      - "8080:8080"
+    volumes:
+      - vpsmeow-data:/data
+    restart: unless-stopped
+
+volumes:
+  vpsmeow-data:
+    name: vpsmeow-data

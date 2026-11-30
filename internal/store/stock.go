@@ -20,7 +20,7 @@ type StockEvent struct {
 	Name         string
 	SpecText     string
 	URL          string
-	// Price 为价格文本（如 "¥120/月"），来自 StockPing；旧数据或上游未提供时为空。
+	// Price 为价格文本（如 "¥120/月"），来自 StockPing；上游未提供时为空。
 	Price      string
 	StockQty   *int64
 	InStockSec *int64

@@ -22,7 +22,7 @@ type Digest struct {
 	PushError   string
 	// Material 为交给 AI 的素材原文，便于核对简报依据和调整提示词。
 	Material string
-	// Model、PromptTokens、CompletionTokens、DurationMS 记录本次生成所用模型、用量与耗时；旧记录为零值。
+	// Model、PromptTokens、CompletionTokens、DurationMS 记录本次生成所用模型、用量与耗时。
 	Model            string
 	PromptTokens     int
 	CompletionTokens int
@@ -137,7 +137,7 @@ func (s *Store) GetDigest(ctx context.Context, id int64) (*Digest, error) {
 	return d, err
 }
 
-// DigestMaterial 读取简报的素材原文；旧版生成的简报没有保存素材，返回空串。
+// DigestMaterial 读取简报的素材原文；简报不存在时 ok 为 false。
 func (s *Store) DigestMaterial(ctx context.Context, id int64) (string, bool, error) {
 	var m string
 	err := s.db.QueryRowContext(ctx, `SELECT material FROM digests WHERE id = ?`, id).Scan(&m)

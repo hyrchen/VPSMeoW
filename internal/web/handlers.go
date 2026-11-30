@@ -190,7 +190,7 @@ func (s *Server) digestMaterial(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	s.render(w, "digest-material", map[string]any{"Text": text, "Empty": "这份简报生成于旧版本，没有保存素材。"})
+	s.render(w, "digest-material", map[string]any{"Text": text, "Empty": "这份简报没有保存素材。"})
 }
 
 // digestPreview 返回按选取方式此刻会交给 AI 的素材，不调用 AI。
@@ -216,13 +216,9 @@ func (s *Server) digestPreview(w http.ResponseWriter, r *http.Request) {
 
 func parseItemQuery(r *http.Request) store.ItemQuery {
 	q := r.URL.Query()
-	view := q.Get("view")
-	if view == "pushed" || view == "matched" { // 旧地址：pushed 即默认；matched 已拆分，按默认处理
-		view = ""
-	}
 	pg, size := pageOf(r)
 	return store.ItemQuery{
-		Source: q.Get("source"), View: view,
+		Source: q.Get("source"), View: q.Get("view"),
 		Q: strings.TrimSpace(q.Get("q")), Page: pg, Limit: size,
 	}
 }
@@ -546,13 +542,9 @@ const stockPageSize = 50
 
 func parseStockQuery(r *http.Request) store.StockQuery {
 	q := r.URL.Query()
-	view := q.Get("view")
-	if view == "matched" { // 旧地址（规则覆盖）按未推送处理
-		view = "unpushed"
-	}
 	pg, size := pageOf(r)
 	return store.StockQuery{
-		View: view, Merchant: q.Get("merchant"), Type: q.Get("type"),
+		View: q.Get("view"), Merchant: q.Get("merchant"), Type: q.Get("type"),
 		Q: strings.TrimSpace(q.Get("q")), Page: pg, Limit: size,
 	}
 }

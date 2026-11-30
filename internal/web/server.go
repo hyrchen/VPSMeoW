@@ -136,14 +136,6 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /actions/run/{id}", auth(s.runNow))
 	mux.Handle("POST /actions/password", auth(s.changePassword))
 	mux.Handle("GET /events", auth(s.sse))
-	// 旧版页面的地址保留跳转，避免书签 404。
-	for from, to := range map[string]string{
-		"/status": "/", "/settings": "/", "/items/list": "/items/history",
-		"/stock/watch": "/stock", "/stock/events": "/stock/history",
-	} {
-		mux.Handle("GET "+from, http.RedirectHandler(to, http.StatusMovedPermanently))
-	}
-	mux.Handle("GET /stock/m/{id}", http.RedirectHandler("/stock/rules/new", http.StatusMovedPermanently))
 	return securityHeaders(gzipHTML(mux))
 }
 

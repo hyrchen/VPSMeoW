@@ -33,7 +33,6 @@ type Config struct {
 	// ItemKeepDays：文章历史保存天数，0 为永久。放在顶层，因为它对所有来源生效。
 	ItemKeepDays int `json:"item_keep_days"`
 	// ItemRules 为文章规则；StockRules 为补货规则。
-	// 字段缺失（旧版配置）时由 Parse 从旧的来源规则集与订阅 / 关注迁移而来。
 	ItemRules  []ItemRule  `json:"item_rules"`
 	StockRules []StockRule `json:"stock_rules"`
 }
@@ -107,19 +106,6 @@ const DefaultDigestPrompt = `你是我的 VPS 选购助手。下面是一段时�
 - 价格、配置照抄素材，不要编造；素材里没有的信息不要补。
 - 全文不超过 300 字（链接不计）。没有值得写的小节直接省略。`
 
-// legacyDigestPrompts 为旧版默认提示词。用户没改过时（仍等于旧默认）升级后换成新默认。
-var legacyDigestPrompts = []string{`你是我的 VPS 资讯助理。下面是过去一段时间从各渠道收集到的信息，包括补货事件、论坛帖子和博客文章。
-请整理成一份简洁的中文简报，按以下顺序分节，没有内容的小节直接省略：
-1. 补货动态：哪些商家、哪些套餐补货了，持续多久，是否已售罄。
-2. 优惠与新品：值得关注的促销、新品、价格信息。
-3. 测评与教程：值得一看的测评或博客文章，一句话说明亮点。
-4. 其他值得注意：商家公告、涨价、跑路、政策变化等。
-要求：
-- 合并同一件事的多条信息，不要逐条复述。
-- 忽略广告软文、求购、闲聊等低价值内容。
-- 保留关键数字（价格、配置、线路）和商家名，必要时附上原文链接。
-- 纯文本输出，不要使用 Markdown 标题符号，全文控制在 600 字以内。`}
-
 // Ready 表示 AI 已启用且配置完整。
 func (a AI) Ready() bool {
 	return a.Enabled && a.BaseURL != "" && a.APIKey != "" && a.Model != ""
@@ -176,8 +162,7 @@ type StockRule struct {
 	Products  []string `json:"products"`
 	// PushSoldout：售罄也推送；默认只推送补货。
 	PushSoldout bool `json:"push_soldout"`
-	// PushNew：规则涉及的商家（整家或其中几款）上架新套餐时推送。新建规则默认开启；
-	// 旧版配置没有此字段时按开启迁移（v0.5.4 起整家规则即会推送新上架）。
+	// PushNew：规则涉及的商家（整家或其中几款）上架新套餐时推送。新建规则默认开启。
 	PushNew bool `json:"push_new"`
 }
 
@@ -267,7 +252,7 @@ func (c *Config) StockRule(id string) (int, bool) {
 	return i, i >= 0
 }
 
-// defaultItemRules 为新安装的文章规则，与旧版默认行为一致。
+// defaultItemRules 为新安装的默认文章规则。
 func defaultItemRules() []ItemRule {
 	return []ItemRule{
 		{ID: "ns-default", Name: "NodeSeek 补货与优惠", Enabled: true, Sources: []string{NodeSeek}, Push: true,
@@ -309,7 +294,7 @@ func (c *Config) Clone() *Config {
 	return out
 }
 
-// Parse 把存储中的 JSON 合并到默认值上，迁移旧版字段，再做校验。
+// Parse 把存储中的 JSON 合并到默认值上，再做校验。
 func Parse(data []byte) (*Config, error) {
 	c := Defaults()
 	// encoding/json 解码到已有 map 时保留未出现的键，新增来源因此自动沿用默认值。
@@ -317,149 +302,14 @@ func Parse(data []byte) (*Config, error) {
 		if err := json.Unmarshal(data, c); err != nil {
 			return nil, fmt.Errorf("配置 JSON 无效: %w", err)
 		}
-		if err := migrateRules(data, c); err != nil {
-			return nil, err
-		}
 	}
-	if p := strings.TrimSpace(c.Digest.Prompt); p == "" || slices.Contains(legacyDigestPrompts, p) {
+	if strings.TrimSpace(c.Digest.Prompt) == "" {
 		c.Digest.Prompt = DefaultDigestPrompt
 	}
 	return c, c.Validate()
 }
 
-// legacy 为规则化之前的配置字段（v0.1–v0.4）。
-type legacy struct {
-	ItemRules  *json.RawMessage `json:"item_rules"`
-	StockRules *json.RawMessage `json:"stock_rules"`
-	Feeds      map[string]struct {
-		Push        *bool `json:"push"`
-		UseAI       bool  `json:"use_ai"`
-		DegradePush bool  `json:"degrade_push"`
-		PassAll     bool  `json:"pass_all"`
-		Rules       Rules `json:"rules"`
-	} `json:"feeds"`
-	Meow struct {
-		NotifyNewMerchants *bool `json:"notify_new_merchants"` // v0.6.0 存在推送设置里
-	} `json:"meow"`
-	Digest struct {
-		MaxItems    *int            `json:"max_items"` // v0.7.0 及以前：文章与补货共用一个上限，补货最多占一半
-		MaxArticles json.RawMessage `json:"max_articles"`
-	} `json:"digest"`
-	Stock struct {
-		NotifyNewMerchants *bool     `json:"notify_new_merchants"`
-		Subscribed         *[]string `json:"subscribed"`
-		Watch              []string  `json:"watch"`
-		PushSoldout        bool      `json:"push_soldout"`
-		Push               bool      `json:"push"`      // v0.1
-		Merchants          []string  `json:"merchants"` // v0.1
-	} `json:"stock"`
-}
-
 var feedNames = map[string]string{NodeSeek: "NodeSeek", MeowBlog: "MeowVPS", GWVPS: "国外VPS测评"}
-
-// migrateRules 把旧版配置转换为规则，升级后推送行为保持不变：
-//   - 每个来源的规则集变成一条只作用于该来源的文章规则；旧版不单条推送的来源，规则不单条推送。
-//     旧版没有 push 字段（v0.2）时按旧语义推断：不用 AI 或开启了降级推送的来源原本会推送。
-//   - 每个订阅的商家变成一条整家规则；单独关注的套餐按商家合并成规则，已订阅整家的商家不再重复。
-//     v0.1 在开启推送时按 merchants 过滤，同样迁移为订阅。
-//
-// 新版字段已存在时不迁移，用户删光规则后也不会被旧字段复活。
-func migrateRules(data []byte, c *Config) error {
-	var old legacy
-	if err := json.Unmarshal(data, &old); err != nil {
-		return fmt.Errorf("配置 JSON 无效: %w", err)
-	}
-	// v0.7.0 及以前的共用上限：补货最多占一半，其余给文章；改过上限的用户升级后总量不变。
-	if old.Digest.MaxItems != nil && old.Digest.MaxArticles == nil {
-		if n := *old.Digest.MaxItems; n != 120 { // 120 为旧默认，沿用新默认值
-			c.Digest.MaxStocks = n / 2
-			c.Digest.MaxArticles = n - n/2
-		}
-	}
-	if old.ItemRules == nil && len(old.Feeds) > 0 {
-		var rules []ItemRule
-		for _, id := range FeedIDs {
-			f, ok := old.Feeds[id]
-			if !ok {
-				// 旧配置里没有这个来源：沿用该来源的默认规则。
-				for _, r := range defaultItemRules() {
-					if r.AppliesTo(id) && len(r.Sources) > 0 {
-						rules = append(rules, r)
-					}
-				}
-				continue
-			}
-			push := !f.UseAI || f.DegradePush
-			if f.Push != nil {
-				push = *f.Push
-			}
-			if f.Rules.Scope == "" {
-				f.Rules.Scope = "all"
-			}
-			if !f.PassAll && !f.Rules.HasPositive() {
-				continue // 旧版不会出现：未全部接收时至少有一条正向规则
-			}
-			rules = append(rules, ItemRule{ID: NewRuleID(), Name: feedNames[id] + " 规则", Enabled: true,
-				Sources: []string{id}, Push: push, PassAll: f.PassAll, Match: f.Rules})
-		}
-		c.ItemRules = rules
-	}
-	if old.Stock.NotifyNewMerchants == nil && old.Meow.NotifyNewMerchants != nil {
-		c.Stock.NotifyNewMerchants = *old.Meow.NotifyNewMerchants
-	}
-	if old.StockRules == nil {
-		subscribed := old.Stock.Merchants
-		if old.Stock.Subscribed != nil {
-			subscribed = *old.Stock.Subscribed
-		} else if !old.Stock.Push {
-			subscribed = nil
-		}
-		var rules []StockRule
-		for _, m := range subscribed {
-			rules = append(rules, StockRule{ID: NewRuleID(), Name: m + " 整家", Enabled: true, Merchants: []string{m}, PushSoldout: old.Stock.PushSoldout, PushNew: true})
-		}
-		byMerchant := map[string][]string{}
-		var order []string
-		for _, id := range old.Stock.Watch {
-			m := ProductMerchant(id)
-			if m == "" || slices.Contains(subscribed, m) {
-				continue
-			}
-			if _, ok := byMerchant[m]; !ok {
-				order = append(order, m)
-			}
-			byMerchant[m] = append(byMerchant[m], id)
-		}
-		for _, m := range order {
-			rules = append(rules, StockRule{ID: NewRuleID(), Name: fmt.Sprintf("%s 关注 %d 款", m, len(byMerchant[m])), Enabled: true,
-				Products: byMerchant[m], PushSoldout: old.Stock.PushSoldout})
-		}
-		if rules == nil {
-			rules = []StockRule{}
-		}
-		c.StockRules = rules
-	} else {
-		migratePushNew(*old.StockRules, c)
-	}
-	return nil
-}
-
-// migratePushNew：v0.5.9 及以前的补货规则没有 push_new 字段。当时整家规则会推送新上架、
-// 只选几款的不会，升级后保持这一行为；字段已存在的规则按保存的值。
-func migratePushNew(raw json.RawMessage, c *Config) {
-	var rules []map[string]json.RawMessage
-	if json.Unmarshal(raw, &rules) != nil {
-		return
-	}
-	for i := range c.StockRules {
-		if i >= len(rules) {
-			break
-		}
-		if _, ok := rules[i]["push_new"]; !ok {
-			c.StockRules[i].PushNew = len(c.StockRules[i].Merchants) > 0
-		}
-	}
-}
 
 func (c *Config) Validate() error {
 	if strings.Contains(c.Meow.Nickname, "/") {

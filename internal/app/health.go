@@ -12,7 +12,7 @@ import (
 	"github.com/hyrchen/VPSMeoW/internal/source"
 )
 
-// Version 由构建时注入（-ldflags "-X .../internal/app.Version=0.4.0"）；本地构建为 dev。
+// Version 由构建时注入（-ldflags "-X .../internal/app.Version=1.0.0"）；本地构建为 dev。
 var Version = "dev"
 
 const releaseAPI = "https://api.github.com/repos/hyrchen/VPSMeoW/releases/latest"

@@ -1,4 +1,4 @@
-// Package store 封装 SQLite 持久化：配置、键值状态、文章、库存事件、会话与运行日志。
+// Package store 封装 SQLite 持久化：配置、键值状态、文章、库存事件、简报与会话。
 package store
 
 import (
@@ -36,18 +36,11 @@ CREATE TABLE IF NOT EXISTS items (
   fetched     INTEGER NOT NULL,
   rule_reason TEXT NOT NULL DEFAULT '',
   status      TEXT NOT NULL,
-  ai_status   TEXT NOT NULL DEFAULT 'skipped',
-  ai_relevant INTEGER NOT NULL DEFAULT 0,
-  ai_kind     TEXT NOT NULL DEFAULT '',
-  ai_merchant TEXT NOT NULL DEFAULT '',
-  ai_summary  TEXT NOT NULL DEFAULT '',
-  ai_score    REAL NOT NULL DEFAULT 0,
-  ai_reason   TEXT NOT NULL DEFAULT '',
-  ai_error    TEXT NOT NULL DEFAULT '',
-  score       REAL NOT NULL DEFAULT 0,
   push_status TEXT NOT NULL DEFAULT 'none',
   push_error  TEXT NOT NULL DEFAULT '',
   pushed_at   INTEGER NOT NULL DEFAULT 0,
+  -- deleted：在历史里删除的记录只打标记（仍用于去重），到保存期限随过期清理一起删除。
+  deleted     INTEGER NOT NULL DEFAULT 0,
   UNIQUE(source, guid)
 );
 CREATE INDEX IF NOT EXISTS idx_items_published ON items(published DESC);
@@ -63,15 +56,22 @@ CREATE TABLE IF NOT EXISTS stock_events (
   name          TEXT NOT NULL,
   spec_text     TEXT NOT NULL DEFAULT '',
   url           TEXT NOT NULL DEFAULT '',
+  price         TEXT NOT NULL DEFAULT '',
   stock_qty     INTEGER,
   in_stock_sec  INTEGER,
+  in_stock      INTEGER NOT NULL DEFAULT 0,
   matched       INTEGER NOT NULL DEFAULT 0,
   match_reason  TEXT NOT NULL DEFAULT '',
+  picked        INTEGER NOT NULL DEFAULT 0,
   push_status   TEXT NOT NULL DEFAULT 'none',
-  push_error    TEXT NOT NULL DEFAULT ''
+  push_error    TEXT NOT NULL DEFAULT '',
+  -- received：事件写入本地的时间。简报按它取素材，断线续传补拉到的旧事件也不会漏掉。
+  received      INTEGER NOT NULL DEFAULT 0,
+  deleted       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_stock_ts ON stock_events(ts DESC);
 CREATE INDEX IF NOT EXISTS idx_stock_push ON stock_events(push_status);
+CREATE INDEX IF NOT EXISTS idx_stock_received ON stock_events(received);
 CREATE TABLE IF NOT EXISTS sessions (
   token   TEXT PRIMARY KEY,
   expires INTEGER NOT NULL
@@ -100,93 +100,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("初始化表结构失败: %w", err)
 	}
-	if err := migrate(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("升级表结构失败: %w", err)
-	}
 	return &Store{db: db}, nil
-}
-
-// migrate 为旧版数据库补齐新增列；每一步都可重复执行。
-func migrate(db *sql.DB) error {
-	// received：事件写入本地的时间。简报按它取素材，断线续传补拉到的旧事件也不会漏掉。
-	added, err := addColumn(db, "stock_events", "received", "INTEGER NOT NULL DEFAULT 0")
-	if err != nil {
-		return err
-	}
-	if added {
-		if _, err := db.Exec(`UPDATE stock_events SET received = ts WHERE received = 0`); err != nil {
-			return err
-		}
-	}
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_stock_received ON stock_events(received)`); err != nil {
-		return err
-	}
-	_, err = addColumn(db, "stock_events", "price", "TEXT NOT NULL DEFAULT ''")
-	if err != nil {
-		return err
-	}
-	// picked：规则里单独选中了该套餐。旧版“关注产品”的事件即属此类。
-	if added, err := addColumn(db, "stock_events", "picked", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		return err
-	} else if added {
-		if _, err := db.Exec(`UPDATE stock_events SET picked = 1 WHERE match_reason LIKE '关注产品%'`); err != nil {
-			return err
-		}
-	}
-	// deleted：在历史里删除的记录只打标记（仍用于去重与冷却），到保存期限随过期清理一起删除。
-	for _, t := range []string{"items", "stock_events"} {
-		if _, err := addColumn(db, t, "deleted", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-			return err
-		}
-	}
-	// in_stock：新上架事件发现时是否有货。
-	if _, err := addColumn(db, "stock_events", "in_stock", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		return err
-	}
-	// 简报素材原文与生成用量（v0.7.1）。
-	for _, col := range [][2]string{
-		{"material", "TEXT NOT NULL DEFAULT ''"}, {"model", "TEXT NOT NULL DEFAULT ''"},
-		{"prompt_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"completion_tokens", "INTEGER NOT NULL DEFAULT 0"},
-		{"duration_ms", "INTEGER NOT NULL DEFAULT 0"},
-	} {
-		if _, err := addColumn(db, "digests", col[0], col[1]); err != nil {
-			return err
-		}
-	}
-	// 旧版用非标准状态 failed 表示简报推送失败且从不重试；这些早已过时，统一标为放弃。
-	if _, err = db.Exec(`UPDATE digests SET push_status = 'dropped' WHERE push_status = 'failed'`); err != nil {
-		return err
-	}
-	// 运行日志改为只输出到标准错误（docker logs），旧版的日志表不再使用。
-	_, err = db.Exec(`DROP TABLE IF EXISTS logs`)
-	return err
-}
-
-// addColumn 在列不存在时添加，返回是否新增。
-func addColumn(db *sql.DB, table, column, def string) (bool, error) {
-	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return false, err
-		}
-		if name == column {
-			return false, nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return false, err
-	}
-	rows.Close()
-	if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + def); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }

@@ -1,4 +1,4 @@
-// Package notify 实现 MeoW 推送，接口与 SeedMeow 保持一致。
+// Package notify 实现 MeoW 推送。
 package notify
 
 import (
@@ -39,7 +39,7 @@ var (
 	IconRestock = iconBase + "restock.png"
 	IconSoldout = iconBase + "soldout.png"
 	IconDigest  = iconBase + "digest.png"
-	IconSystem  = iconBase + "system.png?v=2"
+	IconSystem  = iconBase + "system.png"
 )
 
 type Message struct {

@@ -91,7 +91,7 @@ func (a *App) PollFeed(ctx context.Context, f *source.Feed) error {
 		rec := &store.Item{
 			Source: f.ID, GUID: it.GUID, Title: it.Title, Link: it.Link, Summary: it.Summary,
 			Author: it.Author, Category: it.Category, Published: it.Published, Fetched: now,
-			AIStatus: store.AISkipped, PushStatus: store.PushNone,
+			PushStatus: store.PushNone,
 		}
 		if !hasBaseline || now.Sub(it.Published) > itemMaxAge {
 			rec.Status = store.StatusBaseline

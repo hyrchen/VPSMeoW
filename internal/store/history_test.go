@@ -98,7 +98,7 @@ func TestHideAndPrune(t *testing.T) {
 	now := time.Now()
 	old := now.AddDate(0, 0, -40)
 	var ids []int64
-	for i, s := range []struct {
+	for _, s := range []struct {
 		guid    string
 		status  string
 		fetched time.Time
@@ -108,7 +108,6 @@ func TestHideAndPrune(t *testing.T) {
 			t.Fatal(err)
 		}
 		ids = append(ids, it.ID)
-		_ = i
 	}
 	if n, _ := st.HideItems(ctx, ids[:1]); n != 1 {
 		t.Fatalf("单条删除 = %d", n)

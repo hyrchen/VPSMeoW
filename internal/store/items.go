@@ -24,14 +24,6 @@ const (
 	PushDropped = "dropped" // MeoW 明确拒绝（敏感词）或超期放弃
 )
 
-// AI 状态。
-const (
-	AISkipped     = "skipped" // 来源未启用 AI 或未命中规则
-	AIOK          = "ok"
-	AIError       = "error"       // 调用失败，已降级
-	AIUnavailable = "unavailable" // 未配置或超出每日上限，已降级
-)
-
 type Item struct {
 	ID         int64
 	Source     string
@@ -45,29 +37,19 @@ type Item struct {
 	Fetched    time.Time
 	RuleReason string
 	Status     string
-	AIStatus   string
-	AIRelevant bool
-	AIKind     string
-	AIMerchant string
-	AISummary  string
-	AIScore    float64
-	AIReason   string
-	AIError    string
-	Score      float64
 	PushStatus string
 	PushError  string
 	PushedAt   time.Time
 }
 
 const itemCols = `id, source, guid, title, link, summary, author, category, published, fetched, rule_reason, status,
-ai_status, ai_relevant, ai_kind, ai_merchant, ai_summary, ai_score, ai_reason, ai_error, score, push_status, push_error, pushed_at`
+push_status, push_error, pushed_at`
 
 func scanItem(row interface{ Scan(...any) error }) (*Item, error) {
 	var it Item
 	var pub, fet, pushed int64
 	err := row.Scan(&it.ID, &it.Source, &it.GUID, &it.Title, &it.Link, &it.Summary, &it.Author, &it.Category, &pub, &fet,
-		&it.RuleReason, &it.Status, &it.AIStatus, &it.AIRelevant, &it.AIKind, &it.AIMerchant, &it.AISummary, &it.AIScore,
-		&it.AIReason, &it.AIError, &it.Score, &it.PushStatus, &it.PushError, &pushed)
+		&it.RuleReason, &it.Status, &it.PushStatus, &it.PushError, &pushed)
 	if err != nil {
 		return nil, err
 	}
@@ -106,11 +88,10 @@ func (s *Store) KnownGUIDs(ctx context.Context, source string, guids []string) (
 // InsertItem 写入新文章；(source, guid) 已存在时返回 inserted=false。
 func (s *Store) InsertItem(ctx context.Context, it *Item) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO items(source, guid, title, link, summary, author, category, published, fetched,
-rule_reason, status, ai_status, ai_relevant, ai_kind, ai_merchant, ai_summary, ai_score, ai_reason, ai_error, score, push_status, push_error, pushed_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+rule_reason, status, push_status, push_error, pushed_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		it.Source, it.GUID, it.Title, it.Link, it.Summary, it.Author, it.Category, it.Published.Unix(), it.Fetched.Unix(),
-		it.RuleReason, it.Status, it.AIStatus, it.AIRelevant, it.AIKind, it.AIMerchant, it.AISummary, it.AIScore, it.AIReason,
-		it.AIError, it.Score, it.PushStatus, it.PushError, unixOrZero(it.PushedAt))
+		it.RuleReason, it.Status, it.PushStatus, it.PushError, unixOrZero(it.PushedAt))
 	if err != nil {
 		return false, fmt.Errorf("写入文章失败: %w", err)
 	}
@@ -148,7 +129,6 @@ type ItemQuery struct {
 	// View：互不重叠的分类，all 为全部。空（默认）= 已推送；nopush = 命中但规则不单条推送；
 	// failed = 命中、要推送但没推出去（待推送 / 已丢弃）；unmatched = 未命中规则或基线。
 	View string
-	Kind string // AI 分类
 	Q    string
 	// 分页：Page 从 1 开始，Limit 为每页条数。
 	Page  int
@@ -174,14 +154,10 @@ func (q ItemQuery) where() (string, []any) {
 	default:
 		where = append(where, "push_status = 'sent'")
 	}
-	if q.Kind != "" {
-		where = append(where, "ai_kind = ?")
-		args = append(args, q.Kind)
-	}
 	if q.Q != "" {
-		where = append(where, "(title LIKE ? OR summary LIKE ? OR ai_summary LIKE ? OR ai_merchant LIKE ? OR author LIKE ?)")
+		where = append(where, "(title LIKE ? OR summary LIKE ? OR author LIKE ?)")
 		like := "%" + q.Q + "%"
-		args = append(args, like, like, like, like, like)
+		args = append(args, like, like, like)
 	}
 	return strings.Join(where, " AND "), args
 }
@@ -237,6 +213,7 @@ func pageArgs(page, limit int) (int, int) {
 	}
 	return limit, (page - 1) * limit
 }
+
 func (s *Store) queryItems(ctx context.Context, q string, args ...any) ([]*Item, error) {
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {

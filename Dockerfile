@@ -5,7 +5,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 ARG TARGETOS TARGETARCH
-# VERSION 由 CI 按 tag 传入（如 0.4.0），用于启动通知和更新检查。
+# VERSION 由 CD 按 Release 标签传入（如 1.0.0），用于启动通知和更新检查。
 ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w -X github.com/hyrchen/VPSMeoW/internal/app.Version=$VERSION" -o /out/vpsmeow ./cmd/vpsmeow \
