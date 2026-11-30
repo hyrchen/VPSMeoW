@@ -185,7 +185,7 @@ func TestGenerateDigest(t *testing.T) {
 	defer aiSrv.Close()
 
 	// AI 未配置时报错。
-	if _, err := a.GenerateDigest(ctx, "manual"); err == nil {
+	if _, err := a.GenerateDigest(ctx, a.ManualOptions()); err == nil {
 		t.Fatal("AI 未配置时应报错")
 	}
 	cfg := a.Config().Clone()
@@ -194,7 +194,7 @@ func TestGenerateDigest(t *testing.T) {
 	a.SaveConfig(ctx, cfg)
 
 	// 没有素材时不调用 AI。
-	if d, err := a.GenerateDigest(ctx, "schedule"); err != nil || d != nil {
+	if d, err := a.GenerateDigest(ctx, a.ScheduleOptions()); err != nil || d != nil {
 		t.Fatalf("无素材应跳过: %v %v", d, err)
 	}
 	// 模拟时间流逝：把上次汇总截止时间往前挪，避免与下面插入的素材落在同一秒。
@@ -213,7 +213,7 @@ func TestGenerateDigest(t *testing.T) {
 
 	// 手动生成：只是预览，不推送，也不推进定时区间。
 	before, _, _ := a.Store.Get(ctx, digestLastKey)
-	md, err := a.GenerateDigest(ctx, "manual")
+	md, err := a.GenerateDigest(ctx, a.ManualOptions())
 	if err != nil || md == nil {
 		t.Fatalf("手动生成失败: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestGenerateDigest(t *testing.T) {
 	}
 	m.reset()
 
-	d, err := a.GenerateDigest(ctx, "schedule")
+	d, err := a.GenerateDigest(ctx, a.ScheduleOptions())
 	if err != nil || d == nil {
 		t.Fatalf("生成失败: %v", err)
 	}
@@ -251,11 +251,21 @@ func TestGenerateDigest(t *testing.T) {
 		t.Errorf("定时生成应推送: %v", got)
 	}
 	// 再次定时生成：上次之后没有新内容。
-	if d, _ := a.GenerateDigest(ctx, "schedule"); d != nil {
+	if d, _ := a.GenerateDigest(ctx, a.ScheduleOptions()); d != nil {
 		t.Error("没有新内容时不应重复生成")
 	}
-	if txt, _ := a.PreviewMaterialText(ctx); txt != "" {
-		t.Errorf("定时区间内无新内容时预览应为空: %q", txt)
+	if p, _ := a.PreviewMaterial(ctx, a.ScheduleOptions()); p == nil || p.Text != "" {
+		t.Errorf("定时区间内无新内容时预览应为空: %+v", p)
+	}
+	// 手动可以选更短的范围与更少的条数：最近 1 小时内只有 5 秒前的素材，补货上限 1。
+	o := a.ManualOptions()
+	o.Hours, o.MaxStocks = 1, 1
+	if p, _ := a.PreviewMaterial(ctx, o); p == nil || p.Products != 1 || p.OmitStocks != 1 || p.Articles != 1 {
+		t.Errorf("手动预览应按所选条数截断: %+v", p)
+	}
+	o.MaxArticles, o.MaxStocks = 0, 0
+	if _, err := a.GenerateDigest(ctx, o); err == nil {
+		t.Error("两类上限都为 0 时应报错")
 	}
 }
 
@@ -647,7 +657,7 @@ func TestBuildMaterialDedup(t *testing.T) {
 		{Source: config.NodeSeek, Title: "DMIT黑五，年付 39！", Published: now},
 		{Source: config.NodeSeek, Title: "另一个帖子", Summary: "正文摘要", Published: now},
 	}
-	m := buildMaterial(now.Add(-time.Hour), now, items, nil, 100)
+	m := buildMaterial(now.Add(-time.Hour), now, items, nil, 100, 100)
 	for _, want := range []string{"命中 黑五（关键词）", "同标题 2 帖", "正文摘要", "2 篇文章（已合并 1 篇同标题帖子）"} {
 		if !strings.Contains(m.text, want) {
 			t.Errorf("素材缺少 %q:\n%s", want, m.text)

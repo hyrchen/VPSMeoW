@@ -66,11 +66,23 @@ type Digest struct {
 	Prompt string   `json:"prompt"`
 	// Push：生成后推送到 MeoW。
 	Push bool `json:"push"`
-	// MaxItems：单次交给 AI 的素材条数上限，超出时保留最新的。
-	MaxItems int `json:"max_items"`
+	// MaxArticles / MaxStocks：单次交给 AI 的文章篇数与补货套餐数上限，超出时保留最新的；0 为不取该类素材。
+	MaxArticles int `json:"max_articles"`
+	MaxStocks   int `json:"max_stocks"`
+	// MaxHours：定时简报素材的最长时间跨度（小时）。正常取“上次定时简报以来”，
+	// 停机或关闭很久后第一次生成时最多往前取这么久，避免塞入过多旧内容。
+	MaxHours int `json:"max_hours"`
+	// ManualHours：手动生成默认汇总最近多少小时，生成时可临时修改。
+	ManualHours int `json:"manual_hours"`
 	// KeepDays：简报保存天数，0 为永久。
 	KeepDays int `json:"keep_days"`
 }
+
+// 简报素材设置的取值范围。
+const (
+	MaxDigestHours = 168 // 素材时间跨度上限（7 天）
+	MaxDigestItems = 500 // 单类素材条数上限
+)
 
 // MaxKeepDays 为保存天数上限；0 表示永久保存。
 const MaxKeepDays = 365
@@ -268,9 +280,10 @@ func defaultItemRules() []ItemRule {
 
 func Defaults() *Config {
 	return &Config{
-		Meow:   Meow{NotifyErrors: true, NotifyStartup: true, HealthHours: 24},
-		AI:     AI{BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-chat", TimeoutSec: 60},
-		Digest: Digest{Times: []string{"09:00", "21:00"}, Prompt: DefaultDigestPrompt, Push: true, MaxItems: 120, KeepDays: 30},
+		Meow: Meow{NotifyErrors: true, NotifyStartup: true, HealthHours: 24},
+		AI:   AI{BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-chat", TimeoutSec: 60},
+		Digest: Digest{Times: []string{"09:00", "21:00"}, Prompt: DefaultDigestPrompt, Push: true,
+			MaxArticles: 80, MaxStocks: 40, MaxHours: 48, ManualHours: 24, KeepDays: 30},
 		Feeds: map[string]Feed{
 			NodeSeek: {Enabled: true, IntervalSec: 10},
 			MeowBlog: {Enabled: true, IntervalSec: 600},
@@ -328,6 +341,10 @@ type legacy struct {
 	Meow struct {
 		NotifyNewMerchants *bool `json:"notify_new_merchants"` // v0.6.0 存在推送设置里
 	} `json:"meow"`
+	Digest struct {
+		MaxItems    *int            `json:"max_items"` // v0.7.0 及以前：文章与补货共用一个上限，补货最多占一半
+		MaxArticles json.RawMessage `json:"max_articles"`
+	} `json:"digest"`
 	Stock struct {
 		NotifyNewMerchants *bool     `json:"notify_new_merchants"`
 		Subscribed         *[]string `json:"subscribed"`
@@ -351,6 +368,13 @@ func migrateRules(data []byte, c *Config) error {
 	var old legacy
 	if err := json.Unmarshal(data, &old); err != nil {
 		return fmt.Errorf("配置 JSON 无效: %w", err)
+	}
+	// v0.7.0 及以前的共用上限：补货最多占一半，其余给文章；改过上限的用户升级后总量不变。
+	if old.Digest.MaxItems != nil && old.Digest.MaxArticles == nil {
+		if n := *old.Digest.MaxItems; n != 120 { // 120 为旧默认，沿用新默认值
+			c.Digest.MaxStocks = n / 2
+			c.Digest.MaxArticles = n - n/2
+		}
 	}
 	if old.ItemRules == nil && len(old.Feeds) > 0 {
 		var rules []ItemRule
@@ -452,8 +476,16 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
-	if c.Digest.MaxItems < 10 || c.Digest.MaxItems > 500 {
-		return fmt.Errorf("汇总素材上限必须在 10–500 之间")
+	if err := ValidateDigestLimits(c.Digest.MaxArticles, c.Digest.MaxStocks); err != nil {
+		return err
+	}
+	for _, h := range []struct {
+		name string
+		v    int
+	}{{"定时简报最长时间跨度", c.Digest.MaxHours}, {"手动生成默认时间范围", c.Digest.ManualHours}} {
+		if h.v < 1 || h.v > MaxDigestHours {
+			return fmt.Errorf("%s必须在 1–%d 小时之间", h.name, MaxDigestHours)
+		}
 	}
 	for _, id := range FeedIDs {
 		f, ok := c.Feeds[id]
@@ -494,6 +526,17 @@ func (c *Config) Validate() error {
 	s := c.Stock
 	if s.CooldownMin < 0 || s.CooldownMin > MaxStockMin || s.StaleMin < 0 || s.StaleMin > MaxStockMin {
 		return fmt.Errorf("冷却与时效必须在 1–%d 分钟之间，0 为关闭", MaxStockMin)
+	}
+	return nil
+}
+
+// ValidateDigestLimits 校验简报素材的条数上限：各自 0–MaxDigestItems，且不能都为 0。
+func ValidateDigestLimits(articles, stocks int) error {
+	if articles < 0 || articles > MaxDigestItems || stocks < 0 || stocks > MaxDigestItems {
+		return fmt.Errorf("素材上限必须在 0–%d 之间，0 为不取该类素材", MaxDigestItems)
+	}
+	if articles == 0 && stocks == 0 {
+		return fmt.Errorf("文章与补货的素材上限不能都为 0")
 	}
 	return nil
 }

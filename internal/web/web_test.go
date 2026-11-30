@@ -106,8 +106,20 @@ func TestPagesRender(t *testing.T) {
 	if m := get("/digests/1/material"); !strings.Contains(m, "素材原文XYZ") || strings.Contains(m, "<html") {
 		t.Errorf("素材片段错误: %.200s", m)
 	}
-	if p := get("/digests/preview"); !strings.Contains(p, "下次定时简报会跳过") {
+	if p := get("/digests/preview?mode=schedule"); !strings.Contains(p, "下次定时简报会跳过") {
 		t.Errorf("无素材时预览应提示: %.200s", p)
+	}
+	if p := get("/digests/preview?mode=manual&manual_hours=6"); !strings.Contains(p, "最近 6 小时没有命中的内容") {
+		t.Errorf("手动预览应按所选范围: %.200s", p)
+	}
+	if p := get("/digests/preview?max_articles=0&max_stocks=0"); !strings.Contains(p, "不能都为 0") {
+		t.Errorf("非法上限应提示: %.200s", p)
+	}
+	if d := get("/digests"); !strings.Contains(d, `id="dlg-digest-now"`) || !strings.Contains(d, `name="manual_hours" min="1" max="168" value="24"`) {
+		t.Error("简报页应有立即生成弹框，默认 24 小时")
+	}
+	if d := get("/digests/settings"); !strings.Contains(d, `/settings/digest_material`) || !strings.Contains(d, `name="max_stocks"`) {
+		t.Error("设置页应有素材选取")
 	}
 	if rows := get("/status/rows"); !strings.HasPrefix(strings.TrimSpace(rows), `<tbody id="status-rows"`) || !strings.Contains(rows, "StockPing") || strings.Contains(rows, "<html") {
 		t.Errorf("接口状态片段错误: %.200s", rows)

@@ -24,12 +24,38 @@ import (
 
 const (
 	digestLastKey = "digest_last" // 上次汇总的截止时间（RFC3339）
-	// digestMaxPeriod 限制单次素材的时间跨度，避免停机很久后第一次汇总塞入过多旧内容。
-	digestMaxPeriod = 48 * time.Hour
-	// digestManualPeriod 为手动生成覆盖的时间跨度。
-	digestManualPeriod = 24 * time.Hour
-	summaryChars       = 120
+	summaryChars  = 120
 )
+
+// DigestOptions 为一次汇总的素材选取方式。
+//   - 定时（Trigger 为 schedule）：区间为“上次定时简报以来”，最长 Hours 小时；条数按设置。
+//   - 手动：区间为最近 Hours 小时，不影响定时简报的区间；Hours 与条数可在生成时临时修改。
+type DigestOptions struct {
+	Trigger     string // schedule | manual
+	Hours       int
+	MaxArticles int
+	MaxStocks   int
+}
+
+// ScheduleOptions 返回定时简报的素材选取方式（取自设置）。
+func (a *App) ScheduleOptions() DigestOptions {
+	d := a.Config().Digest
+	return DigestOptions{Trigger: "schedule", Hours: d.MaxHours, MaxArticles: d.MaxArticles, MaxStocks: d.MaxStocks}
+}
+
+// ManualOptions 返回手动生成的默认素材选取方式（取自设置）。
+func (a *App) ManualOptions() DigestOptions {
+	d := a.Config().Digest
+	return DigestOptions{Trigger: "manual", Hours: d.ManualHours, MaxArticles: d.MaxArticles, MaxStocks: d.MaxStocks}
+}
+
+// Validate 校验素材选取方式的取值范围。
+func (o DigestOptions) Validate() error {
+	if o.Hours < 1 || o.Hours > config.MaxDigestHours {
+		return fmt.Errorf("时间范围必须在 1–%d 小时之间", config.MaxDigestHours)
+	}
+	return config.ValidateDigestLimits(o.MaxArticles, o.MaxStocks)
+}
 
 var digestMu sync.Mutex // 定时与手动触发不并发生成
 
@@ -90,7 +116,7 @@ func (a *App) runDigest(ctx context.Context) {
 		if next.IsZero() || time.Now().Before(next) {
 			continue // 只是为补推提前醒来
 		}
-		_, err := a.GenerateDigest(ctx, "schedule")
+		_, err := a.GenerateDigest(ctx, a.ScheduleOptions())
 		if ctx.Err() != nil {
 			return
 		}
@@ -146,17 +172,16 @@ func (a *App) retryPendingDigests(ctx context.Context) bool {
 	return left
 }
 
-// digestWindow 返回本次汇总的素材区间 (start, end]。
-//   - 定时：从上次定时汇总的截止时间到现在，相邻两次不重复也不遗漏；最长 digestMaxPeriod。
-//   - 手动：最近 digestManualPeriod，只是预览，不影响定时简报的区间。
-//
-// 截止时间取上一个整秒：存储时间精确到秒，这一秒内的数据此时已全部写入。
-func (a *App) digestWindow(ctx context.Context, trigger string) (start, end time.Time, err error) {
+// digestWindow 返回本次汇总的素材区间 (start, end]，规则见 DigestOptions。
+// 截止时间取上一个整秒：存储时间精确到秒，这一秒内的数据此时已全部写入，
+// 配合左开右闭区间，相邻两次定时汇总不会重复也不会遗漏。
+func (a *App) digestWindow(ctx context.Context, o DigestOptions) (start, end time.Time, err error) {
 	end = time.Now().Truncate(time.Second).Add(-time.Second)
-	if trigger != "schedule" {
-		return end.Add(-digestManualPeriod), end, nil
+	limit := end.Add(-time.Duration(o.Hours) * time.Hour)
+	if o.Trigger != "schedule" {
+		return limit, end, nil
 	}
-	start = end.Add(-24 * time.Hour)
+	start = end.Add(-24 * time.Hour) // 从未生成过定时简报时
 	raw, ok, err := a.Store.Get(ctx, digestLastKey)
 	if err != nil {
 		return start, end, err
@@ -166,14 +191,18 @@ func (a *App) digestWindow(ctx context.Context, trigger string) (start, end time
 			start = t
 		}
 	}
-	if end.Sub(start) > digestMaxPeriod {
-		start = end.Add(-digestMaxPeriod)
+	if start.Before(limit) {
+		start = limit
 	}
 	return start, end, nil
 }
 
-// loadMaterial 取区间内的素材并整理成给 AI 的文本。
-func (a *App) loadMaterial(ctx context.Context, start, end time.Time, maxItems int) (material, error) {
+// loadMaterial 按选取方式取素材并整理成给 AI 的文本。
+func (a *App) loadMaterial(ctx context.Context, o DigestOptions) (material, error) {
+	start, end, err := a.digestWindow(ctx, o)
+	if err != nil {
+		return material{}, err
+	}
 	items, err := a.Store.ItemsBetween(ctx, start, end)
 	if err != nil {
 		return material{}, err
@@ -182,42 +211,52 @@ func (a *App) loadMaterial(ctx context.Context, start, end time.Time, maxItems i
 	if err != nil {
 		return material{}, err
 	}
-	return buildMaterial(start, end, items, events, maxItems), nil
+	return buildMaterial(start, end, items, events, o.MaxArticles, o.MaxStocks), nil
 }
 
-// PreviewMaterialText 返回下一次定时简报此刻会交给 AI 的素材（不调用 AI、不改变任何状态），供设置页调提示词。
-// 没有素材时返回空串。
-func (a *App) PreviewMaterialText(ctx context.Context) (string, error) {
-	start, end, err := a.digestWindow(ctx, "schedule")
+// MaterialPreview 为素材预览的结果。
+type MaterialPreview struct {
+	Text                  string
+	Start, End            time.Time
+	Articles, Products    int // 实际包含的文章篇数（合并同标题后）与套餐数
+	OmitItems, OmitStocks int
+}
+
+// PreviewMaterial 返回按选取方式此刻会交给 AI 的素材（不调用 AI、不改变任何状态）。没有素材时 Text 为空。
+func (a *App) PreviewMaterial(ctx context.Context, o DigestOptions) (*MaterialPreview, error) {
+	if err := o.Validate(); err != nil {
+		return nil, err
+	}
+	m, err := a.loadMaterial(ctx, o)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	m, err := a.loadMaterial(ctx, start, end, a.Config().Digest.MaxItems)
-	if err != nil || m.empty() {
-		return "", err
+	p := &MaterialPreview{Start: m.start, End: m.end, Articles: m.items - m.dupItems, Products: m.products, OmitItems: m.omitItems, OmitStocks: m.omitStocks}
+	if !m.empty() {
+		p.Text = m.text
 	}
-	return m.text, nil
+	return p, nil
 }
 
-// GenerateDigest 生成一次汇总。trigger 为 schedule 或 manual。
+// GenerateDigest 按选取方式生成一次汇总。
 // 定时生成按设置推送；手动生成只是预览，不推送（可在简报页点“推送”）。
 // 没有新内容时不调用 AI，返回 nil, nil。
-func (a *App) GenerateDigest(ctx context.Context, trigger string) (*store.Digest, error) {
+func (a *App) GenerateDigest(ctx context.Context, o DigestOptions) (*store.Digest, error) {
+	if err := o.Validate(); err != nil {
+		return nil, err
+	}
 	digestMu.Lock()
 	defer digestMu.Unlock()
 	cfg := a.Config()
 	if !cfg.AI.Ready() {
 		return nil, errors.New("AI 未启用或配置不完整，请先在设置页填写接口")
 	}
-	scheduled := trigger == "schedule"
-	start, end, err := a.digestWindow(ctx, trigger)
+	scheduled := o.Trigger == "schedule"
+	mat, err := a.loadMaterial(ctx, o)
 	if err != nil {
 		return nil, err
 	}
-	mat, err := a.loadMaterial(ctx, start, end, cfg.Digest.MaxItems)
-	if err != nil {
-		return nil, err
-	}
+	start, end := mat.start, mat.end
 	if mat.empty() {
 		if !scheduled {
 			return nil, nil
@@ -234,7 +273,7 @@ func (a *App) GenerateDigest(ctx context.Context, trigger string) (*store.Digest
 	// 计数为实际交给 AI 的条数，与简报内容一致。
 	d := &store.Digest{
 		CreatedAt: end, PeriodStart: start, PeriodEnd: end, ItemCount: mat.items, StockCount: mat.events,
-		Content: cleanDigest(res.Content), Trigger: trigger, PushStatus: store.PushNone,
+		Content: cleanDigest(res.Content), Trigger: o.Trigger, PushStatus: store.PushNone,
 		Material: mat.text, Model: res.Model, PromptTokens: res.PromptTokens, CompletionTokens: res.CompletionTokens,
 		DurationMS: res.Duration.Milliseconds(),
 	}
@@ -248,7 +287,7 @@ func (a *App) GenerateDigest(ctx context.Context, trigger string) (*store.Digest
 	}
 	msg := fmt.Sprintf("已生成汇总：%d 篇文章、%d 条补货事件", mat.items, mat.events)
 	if mat.omitItems+mat.omitStocks > 0 {
-		msg += fmt.Sprintf("（超出素材上限，省略 %d 篇文章、%d 个产品，可在设置中调大上限）", mat.omitItems, mat.omitStocks)
+		msg += fmt.Sprintf("（超出素材上限，省略 %d 篇文章、%d 个套餐，可在设置中调大上限）", mat.omitItems, mat.omitStocks)
 	}
 	a.Log("info", "digest", msg)
 	a.Hub.Publish(Event{Kind: "digest", ID: d.ID})
@@ -344,6 +383,7 @@ func (a *App) pushDigest(ctx context.Context, d *store.Digest) {
 // material 为交给 AI 的素材及其实际包含的条数。
 type material struct {
 	text       string
+	start, end time.Time
 	items      int // 实际包含的文章数（含合并掉的重复标题）
 	events     int // 实际包含的补货事件数（按产品归并前）
 	products   int // 实际包含的产品行数
@@ -354,16 +394,16 @@ type material struct {
 
 func (m material) empty() bool { return m.items == 0 && m.events == 0 }
 
-// buildMaterial 把素材整理成给 AI 的纯文本。补货事件按产品归并成一行，最多占一半上限；
-// 文章按来源分组，标题相同（忽略空格与标点）的合并成一条，并附上命中的规则条件。
+// buildMaterial 把素材整理成给 AI 的纯文本。补货事件按产品归并成一行，最多 maxStocks 行；
+// 文章最多 maxArticles 篇，按来源分组，标题相同（忽略空格与标点）的合并成一条，并附上命中的规则条件。
 // 超出上限时保留最新的，并在素材中注明省略了多少，让 AI 与读者都知道并不完整。
-func buildMaterial(start, end time.Time, items []*store.Item, events []*store.StockEvent, maxItems int) material {
-	var m material
+func buildMaterial(start, end time.Time, items []*store.Item, events []*store.StockEvent, maxArticles, maxStocks int) material {
+	m := material{start: start, end: end}
 	var body strings.Builder
 
 	lines := stockLines(events)
-	if len(lines) > maxItems/2 {
-		m.omitStocks = len(lines) - maxItems/2
+	if len(lines) > maxStocks {
+		m.omitStocks = len(lines) - maxStocks
 		lines = lines[m.omitStocks:]
 	}
 	m.products = len(lines)
@@ -382,8 +422,8 @@ func buildMaterial(start, end time.Time, items []*store.Item, events []*store.St
 		body.WriteByte('\n')
 	}
 
-	if budget := maxItems - len(lines); len(items) > budget {
-		m.omitItems = len(items) - budget
+	if len(items) > maxArticles {
+		m.omitItems = len(items) - maxArticles
 		items = items[m.omitItems:]
 	}
 	m.items = len(items)

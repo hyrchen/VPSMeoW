@@ -57,8 +57,8 @@ func TestBuildMaterialTruncation(t *testing.T) {
 	// p0 最后又补货一次：按最后变化排序后它是最新的，截断时应保留。
 	events = append(events, &store.StockEvent{Seq: 100, Type: "restock", ProductID: "p0", Name: "套餐p0", MerchantName: "M", TS: now})
 
-	m := buildMaterial(now.Add(-time.Hour), now, items, events, 10)
-	if m.omitStocks != 3 || m.events != 6 { // 上限 10，补货最多 5 个产品：p0 两条 + 4 个各一条
+	m := buildMaterial(now.Add(-time.Hour), now, items, events, 5, 5)
+	if m.omitStocks != 3 || m.events != 6 { // 补货上限 5 个产品：p0 两条 + 4 个各一条
 		t.Errorf("补货：省略 %d，包含 %d 条事件", m.omitStocks, m.events)
 	}
 	if m.items != 5 || m.omitItems != 10 {

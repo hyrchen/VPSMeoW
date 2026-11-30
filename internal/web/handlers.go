@@ -74,7 +74,7 @@ func (s *Server) digestsPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	data := map[string]any{"Digests": list, "Pager": newPager(r, "/digests", pg, size, total), "NextDigest": s.App.NextDigest(), "AIReady": s.App.Config().AI.Ready()}
+	data := map[string]any{"Digests": list, "Pager": newPager(r, "/digests", pg, size, total), "NextDigest": s.App.NextDigest(), "AIReady": s.App.Config().AI.Ready(), "Manual": s.App.ManualOptions()}
 	if r.Header.Get("HX-Request") == "true" {
 		w.Header().Set("HX-Replace-Url", r.URL.RequestURI())
 		s.render(w, "digest-list", data)
@@ -106,15 +106,52 @@ func (s *Server) digestSettingsPage(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, r, "digest-settings", page{Title: "简报设置", Active: "digests", Tab: "settings", Data: map[string]any{"NextDigest": s.App.NextDigest()}})
 }
 
-// digestNow 立即生成一次汇总：覆盖最近 24 小时，不推送，也不影响定时简报的区间。
+// digestOptions 从请求里读取素材选取方式：mode=schedule 为定时简报，否则为手动生成。
+// 未填写的字段取设置里的值，因此设置页可以按“尚未保存”的值预览。
+func (s *Server) digestOptions(r *http.Request) (app.DigestOptions, error) {
+	o := s.App.ManualOptions()
+	if r.FormValue("mode") == "schedule" {
+		o = s.App.ScheduleOptions()
+	}
+	var errs []error
+	opt := func(name string, def int) int {
+		if strings.TrimSpace(r.FormValue(name)) == "" {
+			return def
+		}
+		v, err := parseFloat(r, name)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		return int(v)
+	}
+	hoursField := "manual_hours"
+	if o.Trigger == "schedule" {
+		hoursField = "max_hours"
+	}
+	o.Hours = opt(hoursField, o.Hours)
+	o.MaxArticles = opt("max_articles", o.MaxArticles)
+	o.MaxStocks = opt("max_stocks", o.MaxStocks)
+	if len(errs) > 0 {
+		return o, errs[0]
+	}
+	return o, o.Validate()
+}
+
+// digestNow 立即生成一次汇总：按弹框里选的时间范围与条数，不推送，也不影响定时简报的区间。
 func (s *Server) digestNow(w http.ResponseWriter, r *http.Request) {
-	d, err := s.App.GenerateDigest(r.Context(), "manual")
+	o, err := s.digestOptions(r)
+	if err != nil {
+		s.flash(w, false, err.Error())
+		return
+	}
+	o.Trigger = "manual"
+	d, err := s.App.GenerateDigest(r.Context(), o)
 	if err != nil {
 		s.flash(w, false, err.Error())
 		return
 	}
 	if d == nil {
-		s.flash(w, true, "最近 24 小时没有命中的内容")
+		s.flash(w, true, fmt.Sprintf("最近 %d 小时没有命中的内容", o.Hours))
 		return
 	}
 	w.Header().Set("HX-Trigger", "history-changed")
@@ -156,14 +193,23 @@ func (s *Server) digestMaterial(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "digest-material", map[string]any{"Text": text, "Empty": "这份简报生成于旧版本，没有保存素材。"})
 }
 
-// digestPreview 返回下一次定时简报此刻会交给 AI 的素材，不调用 AI。
+// digestPreview 返回按选取方式此刻会交给 AI 的素材，不调用 AI。
 func (s *Server) digestPreview(w http.ResponseWriter, r *http.Request) {
-	text, err := s.App.PreviewMaterialText(r.Context())
+	o, err := s.digestOptions(r)
+	if err != nil {
+		s.render(w, "digest-material", map[string]any{"Error": err.Error()})
+		return
+	}
+	p, err := s.App.PreviewMaterial(r.Context(), o)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.render(w, "digest-material", map[string]any{"Text": text, "Empty": "上次定时简报以来还没有命中的内容，下次定时简报会跳过。"})
+	empty := fmt.Sprintf("最近 %d 小时没有命中的内容。", o.Hours)
+	if o.Trigger == "schedule" {
+		empty = "上次定时简报以来还没有命中的内容，下次定时简报会跳过。"
+	}
+	s.render(w, "digest-material", map[string]any{"Text": p.Text, "Empty": empty, "Preview": p})
 }
 
 // ---- 文章 ----
@@ -757,12 +803,16 @@ func applySettings(cfg *config.Config, section string, r *http.Request) error {
 			errs = append(errs, fmt.Errorf("启用定时简报时至少需要一个生成时间"))
 		}
 		cfg.Digest.Push = checked(r, "push")
-		cfg.Digest.MaxItems = pi("max_items")
 		cfg.Digest.KeepDays = pi("keep_days")
 		cfg.Digest.Prompt = strings.TrimSpace(r.FormValue("prompt"))
 		if cfg.Digest.Prompt == "" {
 			cfg.Digest.Prompt = config.DefaultDigestPrompt // 清空即恢复默认
 		}
+	case "digest_material":
+		cfg.Digest.MaxArticles = pi("max_articles")
+		cfg.Digest.MaxStocks = pi("max_stocks")
+		cfg.Digest.MaxHours = pi("max_hours")
+		cfg.Digest.ManualHours = pi("manual_hours")
 	case "stock":
 		cfg.Stock.Enabled = checked(r, "enabled")
 		cfg.Stock.NotifyNewMerchants = checked(r, "notify_new_merchants")

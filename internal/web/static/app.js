@@ -163,10 +163,25 @@
     var dlg = document.getElementById(opener.dataset.open);
     if (dlg && dlg.showModal) dlg.showModal();
   });
-  // 点击遮罩关闭（按下与松开都在遮罩上才算，避免拖选文字时误关）。弹框在 <main> 之外，只需绑定一次。
-  document.querySelectorAll("dialog.dialog").forEach(function (dlg) {
-    dlg.addEventListener("pointerdown", function (e) { dlg.dataset.backdropPress = e.target === dlg; });
-    dlg.addEventListener("click", function (e) { if (e.target === dlg && dlg.dataset.backdropPress === "true") dlg.close(); });
+  // 点击遮罩关闭（按下与松开都在遮罩上才算，避免拖选文字时误关）。
+  // 用事件委托：页面内的弹框（如“立即生成”）随站内导航替换，逐个绑定会失效。
+  document.addEventListener("pointerdown", function (e) {
+    if (e.target.matches && e.target.matches("dialog.dialog")) e.target.dataset.backdropPress = "true";
+    else { var d = e.target.closest && e.target.closest("dialog.dialog"); if (d) d.dataset.backdropPress = "false"; }
+  });
+  document.addEventListener("click", function (e) {
+    var dlg = e.target;
+    if (dlg.matches && dlg.matches("dialog.dialog") && dlg.dataset.backdropPress === "true") dlg.close();
+  });
+
+  // ---- 快捷填值：带 data-fill 的按钮把 data-value 填进目标输入框 ----
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-fill]");
+    if (!btn) return;
+    var input = document.querySelector(btn.dataset.fill);
+    if (!input) return;
+    input.value = btn.dataset.value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
   // ---- 深浅色：localStorage.theme 为 light / dark，缺省跟随系统 ----
@@ -198,31 +213,40 @@
   });
 
   // ---- 设置表单“恢复默认”：只在有字段偏离默认值时显示；点击后把带 data-default 的字段填回默认值（需再点保存） ----
+  // 按钮所属的表单：在表单内，或用 form 属性关联（弹框底栏的按钮在表单外面）。
+  function resetForm(btn) {
+    return btn.form || btn.closest("form") || (btn.getAttribute("form") && document.getElementById(btn.getAttribute("form")));
+  }
   function isDefault(el) {
     return el.type === "checkbox" ? el.checked === (el.dataset.default === "on") : String(el.value).trim() === el.dataset.default;
   }
   function syncResetButtons(root) {
     (root || document).querySelectorAll("[data-reset-defaults]").forEach(function (btn) {
-      var form = btn.closest("form");
-      btn.hidden = Array.from(form.querySelectorAll("[data-default]")).every(isDefault);
+      var form = resetForm(btn);
+      if (form) btn.hidden = Array.from(form.querySelectorAll("[data-default]")).every(isDefault);
     });
   }
   ["input", "change"].forEach(function (type) {
     document.addEventListener(type, function (e) {
       var form = e.target.closest && e.target.closest("form");
-      if (form && form.querySelector("[data-reset-defaults]")) syncResetButtons(form);
+      if (!form) return;
+      // 恢复默认按钮可能在表单内，也可能用 form 属性关联在表单外。
+      var outside = form.id && document.querySelectorAll('[data-reset-defaults][form="' + form.id + '"]').length;
+      if (form.querySelector("[data-reset-defaults]") || outside) syncResetButtons(outside ? document : form);
     });
   });
   document.addEventListener("click", function (e) {
     var btn = e.target.closest("[data-reset-defaults]");
     if (!btn) return;
-    var form = btn.closest("form");
+    var form = resetForm(btn);
+    if (!form) return;
     form.querySelectorAll("[data-default]").forEach(function (el) {
       if (el.type === "checkbox") el.checked = el.dataset.default === "on";
       else el.value = el.dataset.default;
     });
-    syncResetButtons(form);
-    toast("success", "已填入默认值，点“保存”后生效");
+    syncResetButtons(document);
+    // 弹框里的值只用于本次生成，不需要保存。
+    if (!btn.closest("dialog")) toast("success", "已填入默认值，点“保存”后生效");
   });
 
   // ---- 工具栏：偏离默认值的筛选加主色描边，提示当前处于筛选状态（默认值见 data-default） ----

@@ -230,3 +230,25 @@ func TestLegacyDigestPrompt(t *testing.T) {
 		t.Error("自定义提示词应保留")
 	}
 }
+
+// 旧版共用的素材上限拆成文章与补货两个上限：改过的按“补货最多一半”拆分，旧默认 120 换成新默认。
+func TestLegacyDigestMaxItems(t *testing.T) {
+	c, err := Parse([]byte(`{"digest":{"max_items":200}}`))
+	if err != nil || c.Digest.MaxArticles != 100 || c.Digest.MaxStocks != 100 {
+		t.Errorf("200 应拆成 100/100: %+v %v", c.Digest, err)
+	}
+	c, _ = Parse([]byte(`{"digest":{"max_items":120}}`))
+	if d := Defaults().Digest; c.Digest.MaxArticles != d.MaxArticles || c.Digest.MaxStocks != d.MaxStocks {
+		t.Errorf("旧默认应换成新默认: %+v", c.Digest)
+	}
+	c, _ = Parse([]byte(`{"digest":{"max_items":200,"max_articles":30,"max_stocks":10}}`))
+	if c.Digest.MaxArticles != 30 || c.Digest.MaxStocks != 10 {
+		t.Errorf("已有新字段时不迁移: %+v", c.Digest)
+	}
+	if _, err := Parse([]byte(`{"digest":{"max_articles":0,"max_stocks":0}}`)); err == nil {
+		t.Error("两类上限都为 0 应报错")
+	}
+	if _, err := Parse([]byte(`{"digest":{"max_hours":200}}`)); err == nil {
+		t.Error("时间跨度超过 168 小时应报错")
+	}
+}

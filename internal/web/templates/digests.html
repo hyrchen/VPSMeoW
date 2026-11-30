@@ -2,7 +2,7 @@
 <article class="history-row card mb-4" id="digest-{{.ID}}" data-id="{{.ID}}">
   <header>
     <h3 class="flex flex-wrap items-center gap-2"><input type="checkbox" class="input bulk-pick" value="{{.ID}}" aria-label="选择这份简报">{{fmtFull .CreatedAt}}
-      <span class="badge" data-variant="outline" {{if eq .Trigger "manual"}}title="手动生成：汇总最近 24 小时，不自动推送，不影响定时简报"{{end}}>{{if eq .Trigger "manual"}}手动{{else}}定时{{end}}</span>
+      <span class="badge" data-variant="outline" {{if eq .Trigger "manual"}}title="手动生成：不自动推送，不影响定时简报"{{end}}>{{if eq .Trigger "manual"}}手动{{else}}定时{{end}}</span>
       {{if eq .PushStatus "sent"}}<span class="badge" data-variant="success">已推送</span>
       {{else if eq .PushStatus "pending"}}<span class="badge" data-variant="warning" title="{{.PushError}}">待重试</span>
       {{else if eq .PushStatus "dropped"}}<span class="badge" data-variant="secondary" title="{{.PushError}}">已丢弃</span>{{end}}
@@ -28,7 +28,7 @@
 </article>
 {{end}}
 
-{{define "digest-material"}}{{if .Text}}<pre class="max-h-[28rem] overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words">{{.Text}}</pre>{{else}}<p class="text-sm text-muted-foreground">{{.Empty}}</p>{{end}}{{end}}
+{{define "digest-material"}}{{if .Error}}<p class="text-sm text-destructive">{{.Error}}</p>{{else}}{{with .Preview}}<p class="mb-2 text-sm text-muted-foreground">{{fmtTime .Start}} – {{fmtTime .End}} · {{.Products}} 个套餐、{{.Articles}} 篇文章{{if or .OmitItems .OmitStocks}} · 超出上限省略 {{.OmitItems}} 篇文章、{{.OmitStocks}} 个套餐{{end}}</p>{{end}}{{if .Text}}<pre class="max-h-[28rem] overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words">{{.Text}}</pre>{{else}}<p class="text-sm text-muted-foreground">{{.Empty}}</p>{{end}}{{end}}{{end}}
 
 {{define "digest-list"}}
 <div id="digest-list" class="history" hx-get="{{.Pager.URL .Pager.Page}}" hx-trigger="history-changed from:body" hx-swap="outerHTML">
@@ -36,7 +36,7 @@
   {{range .Digests}}{{template "digest-item" .}}{{end}}
   {{template "pager" (dict "Pager" .Pager "Target" "#digest-list")}}
   {{if and (not .Digests) (gt .Pager.Page 1)}}<p class="mt-3 text-center text-sm"><a class="text-primary hover:underline" href="{{.Pager.URL 1}}">回到第 1 页</a></p>{{end}}
-  {{if and (not .Digests) (eq .Pager.Page 1)}}{{template "empty" (dict "Icon" "sparkles" "Title" "还没有简报" "Desc" (or (and .AIReady "点“立即生成”汇总最近 24 小时的内容。") "先在“接口与生成设置”里配置 AI 接口。") "Href" (or (and (not .AIReady) "/digests/settings") "") "Action" "配置 AI 接口")}}{{end}}
+  {{if and (not .Digests) (eq .Pager.Page 1)}}{{template "empty" (dict "Icon" "sparkles" "Title" "还没有简报" "Desc" (or (and .AIReady "点“立即生成”汇总最近一段时间的内容。") "先在“接口与生成设置”里配置 AI 接口。") "Href" (or (and (not .AIReady) "/digests/settings") "") "Action" "配置 AI 接口")}}{{end}}
 </div>
 {{end}}
 {{define "digests"}}{{template "head" .}}
@@ -47,8 +47,42 @@
     <h1 class="text-2xl font-semibold tracking-tight">简报</h1>
     <p class="text-sm text-muted-foreground">{{if not $cfg.AI.Ready}}AI 接口未配置，无法生成。{{else if .NextDigest.IsZero}}定时简报未开启，可以手动生成。{{else}}下次自动生成：{{fmtFull .NextDigest}}{{end}}</p>
   </div>
-  <button class="btn" hx-post="/digests/now" hx-swap="none" {{if not $cfg.AI.Ready}}disabled title="请先配置 AI 接口"{{else}}title="汇总最近 24 小时的内容，不推送，也不影响定时简报"{{end}}>{{template "icon" "sparkles"}}立即生成</button>
+  <button type="button" class="btn" data-open="dlg-digest-now">{{template "icon" "sparkles"}}立即生成</button>
 </div>
+{{with .Manual}}
+<dialog id="dlg-digest-now" class="dialog" aria-labelledby="dlg-digest-now-title" aria-describedby="dlg-digest-now-desc">
+  <div class="sm:max-w-xl">
+    <header>
+      <h2 id="dlg-digest-now-title">立即生成简报</h2>
+      <p id="dlg-digest-now-desc">汇总最近一段时间的内容。不推送，也不影响定时简报；生成后可以在卡片上推送。</p>
+    </header>
+    <section class="-mx-6 min-h-0 overflow-y-auto px-6">
+      <form id="form-digest-now" class="form grid min-w-0 gap-5 [&_.field]:min-w-0" hx-post="/digests/now" hx-swap="none">
+        <input type="hidden" name="mode" value="manual">
+        <div class="field">
+          <label for="dn-hours">时间范围（最近多少小时）</label>
+          <input type="number" id="dn-hours" name="manual_hours" min="1" max="168" value="{{.Hours}}" data-default="{{.Hours}}">
+          <div class="flex flex-wrap gap-1.5">{{range $h := (list 6 12 24 48 72)}}<button type="button" class="btn" data-variant="outline" data-size="sm" data-fill="#dn-hours" data-value="{{$h}}">{{$h}} 小时</button>{{end}}</div>
+          <p>1–168 小时，可以直接填写或点上面的快捷值。</p>
+        </div>
+        <div class="grid gap-5 sm:grid-cols-2">
+          <div class="field"><label for="dn-articles">文章上限（篇）</label><input type="number" id="dn-articles" name="max_articles" min="0" max="500" value="{{.MaxArticles}}" data-default="{{.MaxArticles}}"><p>0 为不取文章。</p></div>
+          <div class="field"><label for="dn-stocks">补货上限（个套餐）</label><input type="number" id="dn-stocks" name="max_stocks" min="0" max="500" value="{{.MaxStocks}}" data-default="{{.MaxStocks}}"><p>0 为不取补货。</p></div>
+        </div>
+        <p class="text-xs text-muted-foreground">默认值来自“接口与生成设置 → 素材选取”，这里的修改只用于本次生成。</p>
+        {{if not $cfg.AI.Ready}}<p class="text-sm text-destructive">AI 接口未配置，只能预览素材。<a class="underline" href="/digests/settings">去配置</a></p>{{end}}
+        <div id="dn-preview" class="[&_pre]:max-h-64"></div>
+      </form>
+    </section>
+    <footer class="flex-wrap">
+      <button type="button" class="btn me-auto" data-variant="ghost" data-reset-defaults form="form-digest-now">{{template "icon" "refresh"}}恢复默认</button>
+      <button type="button" class="btn" data-variant="outline" hx-get="/digests/preview" hx-include="#form-digest-now" hx-target="#dn-preview" hx-swap="innerHTML">{{template "icon" "search"}}预览素材</button>
+      <button type="submit" form="form-digest-now" class="btn" {{if not $cfg.AI.Ready}}disabled{{end}}>{{template "icon" "sparkles"}}生成</button>
+    </footer>
+    <button type="button" aria-label="关闭" onclick="this.closest('dialog').close()">{{template "icon" "x"}}</button>
+  </div>
+</dialog>
+{{end}}
 {{end}}
 {{template "digests-nav" .Tab}}
 {{with .Data}}
@@ -81,25 +115,36 @@
 <form class="card form" hx-post="/settings/digest" hx-swap="none">
   <header><h2>定时生成</h2><p>在每天设定的时间，把上次定时简报以来命中的文章和补货事件交给 AI 整理。没有新内容时跳过，不调用 AI。手动生成不影响这里的区间。</p></header>
   <section class="grid gap-5">
-    {{template "switch-field" (dict "Name" "enabled" "Label" "启用定时简报" "Desc" "关闭后仍可在简报页手动生成。" "On" .Digest.Enabled)}}
-    {{template "switch-field" (dict "Name" "push" "Label" "生成后推送到 MeoW" "On" .Digest.Push)}}
+    {{template "switch-field" (dict "Name" "enabled" "Label" "启用定时简报" "Desc" "关闭后仍可在简报页手动生成。" "On" .Digest.Enabled "Default" (defaults).Digest.Enabled)}}
+    {{template "switch-field" (dict "Name" "push" "Label" "生成后推送到 MeoW" "On" .Digest.Push "Default" (defaults).Digest.Push)}}
     <div class="grid gap-5 sm:grid-cols-2">
-      <div class="field"><label for="dg-times">生成时间</label><input type="text" id="dg-times" name="times" value="{{join .Digest.Times ", "}}" placeholder="09:00, 21:00"><p>北京时间，多个用逗号分隔。</p></div>
-      <div class="field"><label for="dg-max">素材上限（条）</label><input type="number" id="dg-max" name="max_items" min="10" max="500" value="{{.Digest.MaxItems}}"><p>超出时保留最新的，并告诉 AI 省略了多少。</p></div>
-      <div class="field"><label for="dg-keep">简报保存（天）</label><input type="number" id="dg-keep" name="keep_days" min="0" max="365" value="{{.Digest.KeepDays}}"><p>超过这个天数的简报自动清理，0 为永久保存。默认 {{(defaults).Digest.KeepDays}} 天。</p></div>
+      <div class="field"><label for="dg-times">生成时间</label><input type="text" id="dg-times" name="times" value="{{join .Digest.Times ", "}}" placeholder="09:00, 21:00" data-default="{{join (defaults).Digest.Times ", "}}"><p>北京时间，多个用逗号分隔。默认 {{join (defaults).Digest.Times "、"}}。</p></div>
+      <div class="field"><label for="dg-keep">简报保存（天）</label><input type="number" id="dg-keep" name="keep_days" min="0" max="365" value="{{.Digest.KeepDays}}" data-default="{{(defaults).Digest.KeepDays}}"><p>超过这个天数的简报自动清理，0 为永久保存。默认 {{(defaults).Digest.KeepDays}} 天。</p></div>
     </div>
-    <div class="field"><label for="dg-prompt">提示词</label><textarea id="dg-prompt" name="prompt" rows="12" class="font-mono text-xs leading-relaxed">{{.Digest.Prompt}}</textarea><p>作为 system 提示词发送，素材作为用户消息附在后面。清空后保存会恢复默认提示词。</p></div>
+    <div class="field"><label for="dg-prompt">提示词</label><textarea id="dg-prompt" name="prompt" rows="12" class="font-mono text-xs leading-relaxed" data-default="{{(defaults).Digest.Prompt}}">{{.Digest.Prompt}}</textarea><p>作为 system 提示词发送，素材作为用户消息附在后面。清空后保存会恢复默认提示词。</p></div>
   </section>
-  <footer class="border-t"><button type="submit" class="btn">保存</button></footer>
+  <footer class="gap-2 border-t"><button type="submit" class="btn">保存</button><button type="button" class="btn" data-variant="ghost" data-reset-defaults>{{template "icon" "refresh"}}恢复默认</button></footer>
 </form>
 
-<section class="card">
-  <header><h2>素材预览</h2><p>下一次定时简报此刻会交给 AI 的原文（不调用 AI）。调提示词时可以对照着看。</p></header>
-  <section class="grid gap-3">
-    <button type="button" class="btn w-fit" data-variant="outline" hx-get="/digests/preview" hx-target="#material-preview" hx-swap="innerHTML">{{template "icon" "search"}}预览素材</button>
+{{$d := (defaults).Digest}}
+<form class="card form" hx-post="/settings/digest_material" hx-swap="none">
+  <header><h2>素材选取</h2><p>决定交给 AI 哪些内容。只取命中文章规则的文章；补货取全部商家的补货、售罄与新上架，每个套餐归并成一行。超出上限时保留最新的，并告诉 AI 省略了多少。</p></header>
+  <section class="grid gap-5">
+    <div class="grid gap-5 sm:grid-cols-2">
+      <div class="field"><label for="dg-articles">文章上限（篇）</label><input type="number" id="dg-articles" name="max_articles" min="0" max="500" value="{{.Digest.MaxArticles}}" data-default="{{$d.MaxArticles}}"><p>0 为不取文章。默认 {{$d.MaxArticles}}。</p></div>
+      <div class="field"><label for="dg-stocks">补货上限（个套餐）</label><input type="number" id="dg-stocks" name="max_stocks" min="0" max="500" value="{{.Digest.MaxStocks}}" data-default="{{$d.MaxStocks}}"><p>0 为不取补货。默认 {{$d.MaxStocks}}。</p></div>
+      <div class="field"><label for="dg-hours">定时简报最长跨度（小时）</label><input type="number" id="dg-hours" name="max_hours" min="1" max="168" value="{{.Digest.MaxHours}}" data-default="{{$d.MaxHours}}"><p>定时简报取“上次定时简报以来”的内容；停机或关闭很久后，最多往前取这么久。默认 {{$d.MaxHours}}。</p></div>
+      <div class="field"><label for="dg-manual">手动生成默认范围（小时）</label><input type="number" id="dg-manual" name="manual_hours" min="1" max="168" value="{{.Digest.ManualHours}}" data-default="{{$d.ManualHours}}"><p>“立即生成”默认汇总最近多少小时，生成时还可以临时修改。默认 {{$d.ManualHours}}。</p></div>
+    </div>
+    <input type="hidden" name="mode" value="schedule">
     <div id="material-preview"></div>
   </section>
-</section>
+  <footer class="flex-wrap gap-2 border-t">
+    <button type="submit" class="btn">保存</button>
+    <button type="button" class="btn" data-variant="outline" hx-get="/digests/preview" hx-include="closest form" hx-target="#material-preview" hx-swap="innerHTML" title="按上面填写的值（可以先不保存）预览下一次定时简报此刻会交给 AI 的原文，不调用 AI">{{template "icon" "search"}}预览定时简报素材</button>
+    <button type="button" class="btn" data-variant="ghost" data-reset-defaults>{{template "icon" "refresh"}}恢复默认</button>
+  </footer>
+</form>
 </div>
 {{end}}
 {{template "foot" .}}{{end}}

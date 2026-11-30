@@ -570,7 +570,9 @@ var funcs = template.FuncMap{
 		return strings.Join(parts, "；")
 	},
 	"inList": func(v string, list []string) bool { return slices.Contains(list, v) },
-	"add":    func(a, b int) int { return a + b },
+	// list 构造整数列表，用于模板里的快捷选项。
+	"list": func(v ...int) []int { return v },
+	"add":  func(a, b int) int { return a + b },
 	// keepText 描述保存期限，0 为永久。
 	"keepText": func(days int) string {
 		if days <= 0 {
