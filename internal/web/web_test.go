@@ -283,6 +283,19 @@ func TestItemRuleSave(t *testing.T) {
 	if got := s.App.Config().ItemRules[len(rules)-1].Name; got != "全部来源 全部文章" {
 		t.Errorf("清空名称后自动命名 = %q", got)
 	}
+	// 表单带回的仍是自动生成的旧名称：改来源后按新来源重新命名。
+	if w := hx("/items/rules/"+r.ID, url.Values{"enabled": {"on"}, "name": {"全部来源 全部文章"}, "pass_all": {"on"}, "sources": {"gwvps"}}); w.Header().Get("HX-Redirect") != "/items" {
+		t.Fatalf("编辑规则失败: %s", w.Body.String())
+	}
+	if got := s.App.Config().ItemRules[len(rules)-1].Name; got != "国外VPS测评 全部文章" {
+		t.Errorf("自动名称应随来源更新，得到 %q", got)
+	}
+	// 自己起的名称：改来源后保持不变。
+	hx("/items/rules/"+r.ID, url.Values{"enabled": {"on"}, "name": {"我的规则"}, "pass_all": {"on"}, "sources": {"gwvps"}})
+	hx("/items/rules/"+r.ID, url.Values{"enabled": {"on"}, "name": {"我的规则"}, "pass_all": {"on"}, "sources": {"nodeseek", "meowblog"}})
+	if got := s.App.Config().ItemRules[len(rules)-1].Name; got != "我的规则" {
+		t.Errorf("自定义名称不应被覆盖，得到 %q", got)
+	}
 	// 来源设置。
 	hx("/settings/feeds", url.Values{"nodeseek_enabled": {"on"}, "nodeseek_interval": {"30"}, "meowblog_interval": {"600"}, "gwvps_interval": {"900"}})
 	c := s.App.Config()

@@ -323,7 +323,14 @@ func (s *Server) itemRuleSave(w http.ResponseWriter, r *http.Request) {
 		s.flash(w, false, "未勾选“全部接收”时至少需要一个条件")
 		return
 	}
-	// 名称留空时按来源自动命名，与补货规则一致，避免浏览器拦截或服务端报“名称不能为空”。
+	// 名称留空，或仍是按旧来源自动生成的名称（用户没改过）时，按新的来源重新命名；自己起的名字保持不变。
+	// 与补货规则保持一致：表单会把自动生成的旧名称带回，不能当成用户自定义的名称。
+	if id != "new" {
+		cfg := s.App.Config()
+		if i, ok := cfg.ItemRule(id); ok && rule.Name == defaultItemRuleName(cfg.ItemRules[i]) {
+			rule.Name = ""
+		}
+	}
 	if rule.Name == "" {
 		rule.Name = defaultItemRuleName(rule)
 	}

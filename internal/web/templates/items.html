@@ -136,7 +136,7 @@
   <div class="card">
     <header><h2>基本信息</h2></header>
     <section class="grid gap-5">
-      <div class="field"><label for="r-name">名称</label><input type="text" id="r-name" name="name" value="{{$r.Name}}" placeholder="留空按来源自动命名，如：NodeSeek 规则"></div>
+      <div class="field"><label for="r-name">名称</label><input type="text" id="r-name" name="name" value="{{$r.Name}}" placeholder="留空按来源自动命名，如：NodeSeek 规则"><p>自动生成的名称会随所选来源更新；改成自己的名称后保持不变。</p></div>
       {{template "switch-field" (dict "Name" "enabled" "Label" "启用" "On" $r.Enabled)}}
       {{template "switch-field" (dict "Name" "push" "Label" "单条推送到 MeoW" "Desc" "命中的文章都会进入文章历史和简报；开启后还会逐条推送。" "On" $r.Push)}}
       <fieldset class="fieldset">
