@@ -7,6 +7,40 @@
     var t = document.getElementById("toaster");
     if (t && t.toast) t.toast({ category: category, title: title, duration: category === "error" ? 6000 : 3000 });
   }
+
+  // 模态弹框的 ::backdrop 盖在页面上，toast 在框里等于看不见（保存失败、测试推送失败这类
+  // 最需要读的反馈全丢）。弹框还开着时把同一条提示写进弹框内部，关掉后再走 toast。
+  function inlineNote(dialog, category, text) {
+    var box = dialog.querySelector("[data-note]");
+    if (!box) {
+      box = document.createElement("div");
+      box.setAttribute("data-note", "");
+      box.appendChild(document.createElement("section"));
+      var footer = dialog.querySelector("footer");
+      if (footer) footer.parentNode.insertBefore(box, footer); else dialog.appendChild(box);
+      dialog.addEventListener("close", function () { box.remove(); }, { once: true });
+    }
+    var color = category === "error" ? "var(--color-destructive)" : "var(--color-success)";
+    box.setAttribute("role", category === "error" ? "alert" : "status");
+    // 底色用状态色的淡染，文字在与前景色混一点保证对比度（纯状态色压在同色淡底上不够 4.5:1）。
+    box.style.cssText = "margin:0;padding:8px 12px;border-radius:8px;font-size:14px;line-height:1.5;" +
+      "overflow-wrap:anywhere;background:rgba(128,128,128,.12);" +
+      "background:color-mix(in oklab," + color + " 12%,transparent);" +
+      "color:var(--color-foreground);color:color-mix(in oklab," + color + " 72%,var(--color-foreground))";
+    box.firstChild.textContent = text;
+  }
+  function notify(category, text) {
+    var dlg = document.querySelector("dialog[open]");
+    if (dlg) inlineNote(dlg, category, text); else toast(category, text);
+  }
+  // 每次新的请求先清掉上一次的提示，避免旧消息留在弹框里。
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var dlg = e.detail.elt && e.detail.elt.closest && e.detail.elt.closest("dialog[open]");
+    if (!dlg) return;
+    var old = dlg.querySelector("[data-note]");
+    if (old) old.remove();
+  });
+
   document.addEventListener("htmx:afterRequest", function (e) {
     var xhr = e.detail.xhr;
     if (!xhr) return;
@@ -16,7 +50,6 @@
     if (m) {
       var box = document.createElement("div");
       box.innerHTML = m[2];
-      toast(m[1], box.textContent);
       // 保存成功后关闭所在弹框、标记设置表单为已保存。
       if (m[1] === "success") {
         var dlg = e.detail.elt.closest && (e.detail.elt.closest("dialog") || (e.detail.elt.form && e.detail.elt.form.closest("dialog")));
@@ -26,13 +59,14 @@
           dlg.querySelectorAll('input[type="password"]').forEach(function (i) { i.value = ""; });
         }
       }
+      notify(m[1], box.textContent); // 弹框已关时走 toast，仍开着就写进框内
     } else if (xhr.status >= 400) {
       // 按状态码判断：保存后的 HX-Redirect 由站内导航接管（取消了 htmx 的后续处理），
       // 此时 htmx 不会把请求标记为成功，不能用 e.detail.successful。
-      toast("error", xhr.status === 404 ? "内容不存在或已被删除" : "请求失败（HTTP " + xhr.status + "）");
+      notify("error", xhr.status === 404 ? "内容不存在或已被删除" : "请求失败（HTTP " + xhr.status + "）");
     }
   });
-  document.addEventListener("htmx:sendError", function () { toast("error", "网络错误，请检查连接"); });
+  document.addEventListener("htmx:sendError", function () { notify("error", "网络错误，请检查连接"); });
 
   // ---- 站内导航：链接悬停 / 按下时预取，点击后只替换 <main>，不重新加载样式与脚本 ----
   //
@@ -185,20 +219,61 @@
   });
 
   // ---- 深浅色：localStorage.theme 为 light / dark，缺省跟随系统 ----
+  //
+  // 切换交给 theme-liquid.js 做液体揭示动画（新主题从按钮处流下并涨满视口后提交）；它自己会在
+  // 浏览器不支持 SVG 裁剪或系统要求减少动态效果时直接提交。这里只负责偏好存储、aria-pressed
+  // 和真正应用 html.dark，业务状态与布局都不动。
   var media = window.matchMedia("(prefers-color-scheme: dark)");
-  function applyTheme() {
-    var t = localStorage.getItem("theme") || "system";
-    var dark = t === "dark" || (t === "system" && media.matches);
-    document.documentElement.classList.toggle("dark", dark);
+  var liquid = window.liquidTheme;
+  function themePref() {
+    try { return localStorage.getItem("theme") || "system"; } catch (err) { return "system"; }
+  }
+  function prefDark(t) { return t === "dark" || (t === "system" && media.matches); }
+  function markTheme(t) {
     document.querySelectorAll("[data-theme-set]").forEach(function (el) {
       el.setAttribute("aria-pressed", el.dataset.themeSet === t ? "true" : "false");
     });
   }
+  function applyTheme() {
+    var t = themePref();
+    if (liquid) liquid.finish(); // 有切换正在进行时先收尾，避免系统偏好变化与动画打架
+    document.documentElement.classList.toggle("dark", prefDark(t));
+    markTheme(t);
+  }
+  function commitTheme(dark) { document.documentElement.classList.toggle("dark", dark); }
+  // 减少动态效果或不支持 SVG 裁剪时是瞬时切换，没有任何过程可看，这里补一点轻量反馈：
+  // 按钮回弹一下，并用 aria-live 播报结果（不加动画浮层，免得又引入动效）。
+  var themeLive = null;
+  function announceTheme(text) {
+    if (!themeLive) {
+      themeLive = document.createElement("span");
+      themeLive.setAttribute("aria-live", "polite");
+      themeLive.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap";
+      document.body.appendChild(themeLive);
+    }
+    themeLive.textContent = text;
+  }
+  function themeTap(el, dark) {
+    if (el && el.animate) {
+      try {
+        el.animate([{ transform: "scale(0.92)" }, { transform: "scale(1)" }], { duration: 140, easing: "ease-out" });
+      } catch (err) { /* 不支持 Web Animations 时只保留播报 */ }
+    }
+    announceTheme("已切换到" + (dark ? "深色" : "浅色") + "主题");
+  }
   document.addEventListener("click", function (e) {
     var el = e.target.closest("[data-theme-set]");
     if (!el) return;
-    if (el.dataset.themeSet === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", el.dataset.themeSet);
-    applyTheme();
+    var t = el.dataset.themeSet;
+    try {
+      if (t === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", t);
+    } catch (err) { /* 隐私模式写不进去时，本次选择照样生效 */ }
+    markTheme(t);
+    var target = prefDark(t);
+    var how = "instant";
+    if (liquid) how = liquid.switchTo(target, el, commitTheme);
+    else commitTheme(target);
+    if (how === "instant") themeTap(el, target);
   });
   media.addEventListener("change", applyTheme);
   applyTheme();
