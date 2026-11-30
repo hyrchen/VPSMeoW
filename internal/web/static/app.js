@@ -225,10 +225,11 @@
     toast("success", "已填入默认值，点“保存”后生效");
   });
 
-  // ---- 工具栏：非默认筛选值加主色描边，提示当前处于筛选状态 ----
+  // ---- 工具栏：偏离默认值的筛选加主色描边，提示当前处于筛选状态（默认值见 data-default） ----
   function markFilters() {
     document.querySelectorAll(".toolbar select").forEach(function (s) {
-      s.classList.toggle("border-primary/50", s.selectedIndex > 0);
+      var def = s.hasAttribute("data-default") ? s.dataset.default : s.options[0].value;
+      s.classList.toggle("border-primary/50", s.value !== def);
     });
   }
   document.addEventListener("change", function (e) { if (e.target.closest(".toolbar")) markFilters(); });

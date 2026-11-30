@@ -78,6 +78,11 @@
   /* 多选标签：选中时用主色描边与浅底，比 Basecoat 默认的灰底更容易分辨。 */
   .btn.chip:has(> input:checked) { @apply border-primary/40 bg-primary/10 text-primary hover:bg-primary/15 dark:bg-primary/15; }
 
+  /* 历史页筛选栏：下拉框统一宽度、同高，搜索框占满剩余；手机上下拉框平分一行，搜索框独占一行 */
+  .toolbar { @apply mb-4 flex flex-wrap items-center gap-2; }
+  .toolbar > .select { @apply h-9 min-w-0 flex-1 basis-0 sm:w-36 sm:flex-none sm:basis-auto; }
+  .toolbar > .input { @apply h-9 min-w-0 basis-full sm:flex-1 sm:basis-0; }
+
   /* htmx 请求进行中：按钮半透明且不可重复点击 */
   .htmx-request.btn, .htmx-request .btn[type='submit'] { @apply pointer-events-none opacity-60; }
 

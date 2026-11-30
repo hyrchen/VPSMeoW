@@ -35,7 +35,7 @@
 <div id="item-list" {{if and (not .Query.Q) (ne .Query.View "pushed")}}data-live="item"{{end}}>
   {{template "item-rows" .}}
   {{if not .Items}}
-    {{if or .Query.Q .Query.Source}}{{template "empty" (dict "Icon" "search" "Title" "没有符合筛选条件的文章" "Desc" "换个关键词，或切换到“全部（含未命中）”看看。" "Href" "/items/history?view=all" "Action" "清除筛选")}}
+    {{if or .Query.Q .Query.Source}}{{template "empty" (dict "Icon" "search" "Title" "没有符合筛选条件的文章" "Desc" "换个关键词，或把范围切换到“全部文章”看看。" "Href" "/items/history?view=all" "Action" "清除筛选")}}
     {{else if eq .Query.View "pushed"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有推送过文章" "Desc" "命中要求推送的规则后会出现在这里。")}}
     {{else if eq .Query.View "all"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有抓取到文章" "Desc" "来源首次扫描只建立基线，之后的新文章才会出现在这里。")}}
     {{else}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有命中规则的文章" "Desc" "可以查看全部已抓取的文章，或到规则页调整条件。" "Href" "/items/history?view=all" "Action" "查看全部文章")}}{{end}}
@@ -47,17 +47,18 @@
 {{template "page-title" (dict "Title" "文章" "Desc" "各来源抓取到的文章，新文章会实时出现。")}}
 {{template "items-nav" .Tab}}
 {{with .Data}}
-<form class="toolbar mb-4 flex flex-wrap items-center gap-2" hx-get="/items/history" hx-target="#item-list" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" onsubmit="return false">
-  <select class="select h-9 w-auto" name="source" aria-label="来源">
+<form class="toolbar" hx-get="/items/history" hx-target="#item-list" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" onsubmit="return false">
+  <select class="select" name="source" aria-label="来源" data-default="">
     <option value="">全部来源</option>
     {{range .Feeds}}<option value="{{.ID}}" {{if eq $.Data.Query.Source .ID}}selected{{end}}>{{.Name}}</option>{{end}}
   </select>
-  <select class="select h-9 w-auto" name="view" aria-label="范围">
-    <option value="matched" {{if eq .Query.View "matched"}}selected{{end}}>命中规则</option>
+  {{/* 范围：全部 → 命中规则（默认）→ 已推送。 */}}
+  <select class="select" name="view" aria-label="范围" data-default="matched" title="全部文章：抓取到的所有文章，含未命中规则的；命中规则：进入历史和简报的；已推送：单条推送过的">
+    <option value="all" {{if eq .Query.View "all"}}selected{{end}}>全部文章</option>
+    <option value="matched" {{if or (eq .Query.View "matched") (eq .Query.View "")}}selected{{end}}>命中规则</option>
     <option value="pushed" {{if eq .Query.View "pushed"}}selected{{end}}>已推送</option>
-    <option value="all" {{if eq .Query.View "all"}}selected{{end}}>全部（含未命中）</option>
   </select>
-  <input class="input h-9 min-w-48 flex-1" type="search" name="q" placeholder="搜索标题、摘要、作者" value="{{.Query.Q}}" aria-label="搜索">
+  <input class="input" type="search" name="q" placeholder="搜索标题、摘要、作者" value="{{.Query.Q}}" aria-label="搜索">
 </form>
 {{template "item-list" .}}
 {{end}}
