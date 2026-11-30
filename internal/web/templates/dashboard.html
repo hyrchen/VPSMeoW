@@ -70,7 +70,7 @@
           {{with .LastError}}<p class="mt-1 line-clamp-2 max-w-md text-xs break-all text-muted-foreground" title="{{.}}">{{.}}</p>{{end}}
         </td>
         <td class="text-muted-foreground" title="{{fmtFull .LastOK}}">{{ago .LastOK}}</td>
-        <td class="text-muted-foreground tabular-nums">{{if eq .ID "stock"}}本次运行收到 {{.LastTotal}} 条事件{{else if .LastRun.IsZero}}—{{else}}{{.LastTotal}} 条，新增 {{.LastNew}}{{end}}</td>
+        <td class="text-muted-foreground tabular-nums">{{if eq .ID "stock"}}{{if not $.Cfg.Stock.Enabled}}补货监控已关闭{{else if eq (len $.Cfg.EventMerchants) 0}}未配置启用的补货规则，暂不轮询{{else}}本次运行收到 {{.LastTotal}} 条事件{{end}}{{else if .LastRun.IsZero}}—{{else}}{{.LastTotal}} 条，新增 {{.LastNew}}{{end}}</td>
         <td class="pe-6 text-end"><button class="btn" data-variant="outline" data-size="sm" hx-post="/actions/run/{{.ID}}" hx-swap="none" aria-label="立即运行 {{.Name}}">{{template "icon" "play"}}<span class="max-sm:hidden">立即运行</span></button></td>
       </tr>
       {{end}}

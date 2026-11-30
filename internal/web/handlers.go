@@ -852,7 +852,20 @@ func (s *Server) testAI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runNow(w http.ResponseWriter, r *http.Request) {
-	s.App.Wake(r.PathValue("id"))
+	id := r.PathValue("id")
+	// 补货事件的轮询完全由启用的补货规则驱动，没有规则时触发只是空转，直接说明原因。
+	if id == "stock" {
+		cfg := s.App.Config()
+		if !cfg.Stock.Enabled {
+			s.flash(w, false, "补货监控已关闭，先在「补货」页打开总开关")
+			return
+		}
+		if len(cfg.EventMerchants()) == 0 {
+			s.flash(w, false, "还没有启用的补货规则，先到「补货」页新建一条")
+			return
+		}
+	}
+	s.App.Wake(id)
 	s.flash(w, true, "已触发")
 }
 

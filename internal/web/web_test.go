@@ -169,6 +169,17 @@ func TestPagesRender(t *testing.T) {
 	}
 }
 
+// 补货轮询由启用的补货规则驱动：没有规则时不请求事件接口，界面要说明原因而不是显示"收到 0 条事件"。
+func TestStockIdleWithoutRules(t *testing.T) {
+	_, get, hx := testSession(t)
+	if dash := get("/"); !strings.Contains(dash, "未配置启用的补货规则，暂不轮询") || strings.Contains(dash, "本次运行收到 0 条事件") {
+		t.Error("没有补货规则时状态表应说明暂不轮询")
+	}
+	if w := hx("/actions/run/stock", url.Values{}); !strings.Contains(w.Body.String(), `data-flash="error"`) {
+		t.Errorf("没有补货规则时立即运行应提示原因，得到 %.200s", w.Body.String())
+	}
+}
+
 func TestStockRuleCRUD(t *testing.T) {
 	s, get, hx := testSession(t)
 	// 新建：勾了 DMIT 整家，又单独勾了 dmit:1（应去重）和 bwh:9；名称留空自动命名。
