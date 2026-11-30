@@ -186,7 +186,22 @@
   media.addEventListener("change", applyTheme);
   applyTheme();
 
-  // ---- 设置表单“恢复默认”：把带 data-default 的字段填回默认值（未保存，需再点保存） ----
+  // ---- 设置表单“恢复默认”：只在有字段偏离默认值时显示；点击后把带 data-default 的字段填回默认值（需再点保存） ----
+  function isDefault(el) {
+    return el.type === "checkbox" ? el.checked === (el.dataset.default === "on") : String(el.value).trim() === el.dataset.default;
+  }
+  function syncResetButtons(root) {
+    (root || document).querySelectorAll("[data-reset-defaults]").forEach(function (btn) {
+      var form = btn.closest("form");
+      btn.hidden = Array.from(form.querySelectorAll("[data-default]")).every(isDefault);
+    });
+  }
+  ["input", "change"].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      var form = e.target.closest && e.target.closest("form");
+      if (form && form.querySelector("[data-reset-defaults]")) syncResetButtons(form);
+    });
+  });
   document.addEventListener("click", function (e) {
     var btn = e.target.closest("[data-reset-defaults]");
     if (!btn) return;
@@ -195,6 +210,7 @@
       if (el.type === "checkbox") el.checked = el.dataset.default === "on";
       else el.value = el.dataset.default;
     });
+    syncResetButtons(form);
     toast("success", "已填入默认值，点“保存”后生效");
   });
 
@@ -255,6 +271,7 @@
   // ---- 每次显示新页面（首次加载或站内导航）时初始化页面内的交互 ----
   function initPage(root) {
     markFilters();
+    syncResetButtons(root);
     syncSSE();
     // 文章规则表单：打开“全部接收”时隐藏条件区。
     var passAll = root.querySelector('input[name="pass_all"]');
