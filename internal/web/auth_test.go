@@ -58,8 +58,13 @@ func TestSetupRequiresToken(t *testing.T) {
 		t.Fatal("令牌错误时不应创建账号")
 	}
 	form.Set("token", s.setupToken)
-	if w := post(h, "/setup", form); w.Code != http.StatusSeeOther {
+	w := post(h, "/setup", form)
+	if w.Code != http.StatusSeeOther {
 		t.Fatalf("令牌正确应创建账号，得到 %d", w.Code)
+	}
+	// 初始化完成后要落到看板，不能跳到一个没有路由的地址。
+	if to := w.Header().Get("Location"); to != "/" {
+		t.Fatalf("初始化完成后应跳转到 /，得到 %q", to)
 	}
 }
 
