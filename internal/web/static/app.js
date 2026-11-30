@@ -55,6 +55,38 @@
   });
   document.addEventListener("htmx:sendError", function () { toast("error", "网络错误，请检查连接"); });
 
+  // ---- 长任务：带 data-busy 的元素（生成简报、测试 AI 接口、测试推送）在请求期间挂一条常驻提示 ----
+  //
+  // 这些请求要等外部接口，几秒到一分钟不等；没有提示时用户会以为点漏了或者卡死。
+  // 提示用 loading 分类（零时长＝不自动消失），请求结束、失败或超时后关掉。
+  var busyEl = null;
+  var busyToast = null;
+  function closeBusy() {
+    if (busyToast && busyToast.close) busyToast.close();
+    busyToast = null;
+    busyEl = null;
+  }
+  function busyBox(el) {
+    if (!el || !el.closest) return null;
+    return el.closest("[data-busy]") || (el.form && el.form.closest("[data-busy]"));
+  }
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var box = busyBox(e.detail.elt);
+    var t = document.getElementById("toaster");
+    if (!box || !t || !t.toast) return;
+    closeBusy();
+    raiseToaster(t);
+    busyEl = box;
+    busyToast = t.toast({ category: "loading", title: box.getAttribute("data-busy") || "处理中…", duration: 0 });
+  });
+  ["htmx:afterRequest", "htmx:sendError", "htmx:timeout", "htmx:abort"].forEach(function (name) {
+    document.addEventListener(name, function (e) {
+      var el = e.detail && e.detail.elt;
+      // 只关闭发起这条请求时挂上的提示，别被页面上其它请求的结束带掉。
+      if (!busyEl || !el || el === busyEl || busyBox(el) === busyEl) closeBusy();
+    });
+  });
+
   // ---- 站内导航：链接悬停 / 按下时预取，点击后只替换 <main>，不重新加载样式与脚本 ----
   //
   // 服务器离得远时，一次往返就要几百毫秒；预取把等待挪到鼠标悬停或手指按下的那一刻，

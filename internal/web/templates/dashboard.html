@@ -79,7 +79,7 @@
         <td><span class="inline-flex items-center gap-2"><span class="dot" data-state="{{if $.Cfg.AI.Ready}}ok{{end}}"></span>{{if $.Cfg.AI.Ready}}已配置{{else if $.Cfg.AI.Enabled}}配置不完整{{else}}未启用{{end}}</span></td>
         <td class="text-muted-foreground">{{if $.Cfg.AI.Ready}}{{$.Cfg.AI.Model}}{{else}}—{{end}}</td>
         <td class="text-muted-foreground">{{if $.Cfg.Digest.Enabled}}每天 {{join $.Cfg.Digest.Times "、"}}{{else}}定时简报未开启{{end}}</td>
-        <td class="pe-6 text-end">{{if $.Cfg.AI.Ready}}<button class="btn" data-variant="outline" data-size="sm" hx-post="/actions/test-ai" hx-swap="none">测试连接</button>{{else}}<a class="btn" data-variant="outline" data-size="sm" href="/digests/settings">{{template "icon" "settings"}}去配置</a>{{end}}</td>
+        <td class="pe-6 text-end">{{if $.Cfg.AI.Ready}}<button class="btn" data-variant="outline" data-size="sm" hx-post="/actions/test-ai" hx-swap="none" data-busy="正在测试 AI 接口…">测试连接</button>{{else}}<a class="btn" data-variant="outline" data-size="sm" href="/digests/settings">{{template "icon" "settings"}}去配置</a>{{end}}</td>
       </tr>
       </tbody>
 {{end}}

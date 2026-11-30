@@ -57,7 +57,7 @@
       <p id="dlg-digest-now-desc">汇总最近一段时间的内容。不推送，也不影响定时简报；生成后可以在卡片上推送。</p>
     </header>
     <section class="-mx-6 min-h-0 overflow-y-auto px-6">
-      <form id="form-digest-now" class="form grid min-w-0 gap-5 [&_.field]:min-w-0" hx-post="/digests/now" hx-swap="none">
+      <form id="form-digest-now" class="form grid min-w-0 gap-5 [&_.field]:min-w-0" hx-post="/digests/now" hx-swap="none" data-busy="正在生成简报，稍候…" hx-disabled-elt="#btn-dn-go, #btn-dn-preview">
         <input type="hidden" name="mode" value="manual">
         <div class="field">
           <label for="dn-hours">时间范围（最近多少小时）</label>
@@ -76,8 +76,8 @@
     </section>
     <footer class="flex-wrap">
       <button type="button" class="btn me-auto" data-variant="ghost" data-reset-defaults form="form-digest-now">{{template "icon" "refresh"}}恢复默认</button>
-      <button type="button" class="btn" data-variant="outline" hx-get="/digests/preview" hx-include="#form-digest-now" hx-target="#dn-preview" hx-swap="innerHTML">{{template "icon" "search"}}预览素材</button>
-      <button type="submit" form="form-digest-now" class="btn" {{if not $cfg.AI.Ready}}disabled{{end}}>{{template "icon" "sparkles"}}生成</button>
+      <button type="button" id="btn-dn-preview" class="btn" data-variant="outline" hx-get="/digests/preview" hx-include="#form-digest-now" hx-target="#dn-preview" hx-swap="innerHTML">{{template "icon" "search"}}预览素材</button>
+      <button type="submit" id="btn-dn-go" form="form-digest-now" class="btn" {{if not $cfg.AI.Ready}}disabled{{end}}>{{template "icon" "sparkles"}}生成</button>
     </footer>
     <button type="button" aria-label="关闭" onclick="this.closest('dialog').close()">{{template "icon" "x"}}</button>
   </div>
@@ -108,7 +108,7 @@
   </section>
   <footer class="gap-2 border-t">
     <button type="submit" class="btn">保存</button>
-    <button type="button" class="btn" data-variant="outline" hx-post="/actions/test-ai" hx-swap="none">测试连接</button>
+    <button type="button" class="btn" data-variant="outline" hx-post="/actions/test-ai" hx-swap="none" data-busy="正在测试 AI 接口…">测试连接</button>
   </footer>
 </form>
 

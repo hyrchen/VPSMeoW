@@ -117,7 +117,7 @@
       </form>
     </section>
     <footer>
-      <button type="button" class="btn" data-variant="outline" hx-post="/actions/test-push" hx-swap="none">发送测试推送</button>
+      <button type="button" class="btn" data-variant="outline" hx-post="/actions/test-push" hx-swap="none" data-busy="正在发送测试推送…">发送测试推送</button>
       <button type="submit" form="form-push" class="btn">保存</button>
     </footer>
     <button type="button" aria-label="关闭" onclick="this.closest('dialog').close()">{{template "icon" "x"}}</button>
