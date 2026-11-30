@@ -13,7 +13,11 @@
 {{template "stock-nav" $.Tab}}
 
 {{if not $cfg.Stock.Enabled}}<div class="alert mb-4" role="status">{{template "icon" "alert"}}<h2>补货监控已停用</h2><section>规则暂不生效。在下方“补货设置”里开启。</section></div>{{end}}
-<p class="mb-3 flex items-center gap-2 text-sm text-muted-foreground"><span class="dot" data-state="{{if .Listening}}ok{{end}}"></span>{{if .Listening}}正在实时监听 {{len .Listening}} 家商家的补货事件，其余商家不请求事件接口。{{else}}没有启用的规则，目前不请求任何补货事件。{{end}}</p>
+<div class="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm text-muted-foreground">
+  <p class="flex items-center gap-2"><span class="dot" data-state="{{if .Listening}}ok{{end}}"></span>{{if .Listening}}正在实时监听 {{len .Listening}} 家商家的补货事件，其余商家不请求事件接口。{{else}}没有启用的规则，目前不请求任何补货事件。{{end}}</p>
+  <span class="flex items-center gap-1 text-xs">商家目录每 30 分钟自动更新{{if .FetchedAt}}，上次 {{ago .FetchedAt}}{{end}}
+    <button type="button" class="btn" data-variant="ghost" data-size="sm" hx-post="/stock/refresh" hx-swap="none">{{template "icon" "refresh"}}立即更新</button></span>
+</div>
 
 {{if $cfg.StockRules}}
 <div class="item-group gap-0! mb-6 overflow-hidden [&>hr]:my-0! rounded-xl border bg-card">
@@ -47,10 +51,8 @@
         <div class="field"><label for="st-stale">时效（分钟）</label><input type="number" id="st-stale" name="stale_min" min="0" max="10080" value="{{$cfg.Stock.StaleMin}}" data-default="{{(defaults).Stock.StaleMin}}"><p>断线恢复后，超过时效的事件只记录不推送。0 为关闭（默认），补发全部。</p></div>
       </div>
     </section>
-    <footer class="mt-6 flex-wrap justify-between gap-3 border-t pt-4">
-      <span class="flex items-center gap-2"><button type="submit" class="btn">保存</button><button type="button" class="btn" data-variant="ghost" data-reset-defaults>{{template "icon" "refresh"}}恢复默认</button></span>
-      <span class="flex items-center gap-2 text-xs text-muted-foreground">商家目录每 30 分钟自动更新{{if .FetchedAt}}，上次 {{ago .FetchedAt}}{{end}}
-        <button type="button" class="btn" data-variant="ghost" data-size="sm" hx-post="/stock/refresh" hx-swap="none">{{template "icon" "refresh"}}立即更新</button></span>
+    <footer class="mt-6 flex items-center gap-2 border-t pt-4">
+      <button type="submit" class="btn">保存</button><button type="button" class="btn" data-variant="ghost" data-reset-defaults>{{template "icon" "refresh"}}恢复默认</button>
     </footer>
   </form>
 </details>
@@ -109,7 +111,7 @@
       <div class="picker-hidden" hidden></div>
     </section>
     {{else}}
-    <section>{{template "empty" (dict "Icon" "package" "Title" "商家目录还没有获取到" "Desc" "目录每 30 分钟自动更新，也可以在补货规则页底部的“补货设置”里点“立即更新”。")}}</section>
+    <section>{{template "empty" (dict "Icon" "package" "Title" "商家目录还没有获取到" "Desc" "目录每 30 分钟自动更新，也可以在补货规则页顶部点“立即更新”。")}}</section>
     {{end}}
     {{if .Missing}}
     <footer class="border-t">
