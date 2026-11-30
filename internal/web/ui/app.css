@@ -40,6 +40,8 @@
 }
 
 @layer base {
+  /* 始终为纵向滚动条预留位置：页面长短不一时（有的出现滚动条、有的没有），内容区不再左右晃动。 */
+  html { scrollbar-gutter: stable; }
   body { @apply bg-background text-foreground antialiased; }
   /* AI 简报为纯文本，保留换行。 */
   .prose-plain { @apply whitespace-pre-wrap break-words leading-7; }

@@ -40,7 +40,7 @@
 {{template "page-title" (dict "Title" "简报" "Desc" "配置生成简报用的 AI 接口、生成时间和提示词。")}}
 {{template "digests-nav" .Tab}}
 {{with .Cfg}}
-<div class="grid max-w-3xl gap-6">
+<div class="grid max-w-4xl gap-6">
 <form class="card form" hx-post="/settings/ai" hx-swap="none">
   <header><h2>AI 接口</h2><p>只用于生成简报，兼容 OpenAI Chat Completions 接口（DeepSeek、OpenAI、硅基流动等）。每次简报调用一次。</p></header>
   <section class="grid gap-5">

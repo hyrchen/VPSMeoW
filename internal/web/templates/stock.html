@@ -82,7 +82,7 @@
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div class="relative min-w-56 flex-1">
           <span class="pointer-events-none absolute inset-y-0 start-3 flex items-center text-muted-foreground">{{template "icon" "search"}}</span>
-          <input type="search" class="input picker-search ps-9" placeholder="搜索商家、套餐或配置，如 DMIT、HKG、2C2G" aria-label="搜索商家或套餐">
+          <input type="search" class="input picker-search ps-9" placeholder="搜索商家、套餐或配置" aria-label="搜索商家或套餐">
         </div>
         <label class="flex items-center gap-2 text-sm"><input type="checkbox" class="input picker-instock">只看有货</label>
         <span class="picker-count text-sm font-medium text-primary" aria-live="polite"></span>
@@ -94,7 +94,7 @@
             <input type="checkbox" class="input pm-check" name="merchants" value="{{.ID}}" {{if $whole}}checked{{end}} aria-label="整家：{{.Name}}">
             <span class="pm-name font-medium">{{.Name}}</span>
             <span class="pm-picked badge empty:hidden" data-variant="primary"></span>
-            <span class="ms-auto text-xs text-muted-foreground tabular-nums max-sm:hidden"><span class="{{if .InStockNow}}text-success{{end}}">{{.InStockNow}}</span> / {{len .Items}} 有货</span>
+            <span class="ms-auto text-xs whitespace-nowrap text-muted-foreground tabular-nums"><span class="{{if .InStockNow}}text-success{{end}}">{{.InStockNow}}</span> / {{len .Items}}<span class="max-sm:hidden"> 有货</span></span>
             <span class="text-muted-foreground transition-transform group-open/pm:rotate-180">{{template "icon" "chevron-down"}}</span>
           </summary>
           {{/* 套餐行由 app.js 在展开时按目录 JSON 渲染。 */}}
