@@ -207,6 +207,14 @@ func (s *Server) itemRuleSave(w http.ResponseWriter, r *http.Request) {
 	if rule.Match.Scope == "" {
 		rule.Match.Scope = "all"
 	}
+	if !rule.PassAll && !rule.Match.HasPositive() {
+		s.flash(w, false, "未勾选“全部接收”时至少需要一个条件")
+		return
+	}
+	// 名称留空时按来源自动命名，与补货规则一致，避免浏览器拦截或服务端报“名称不能为空”。
+	if rule.Name == "" {
+		rule.Name = defaultItemRuleName(rule)
+	}
 	_, err := s.App.UpdateConfig(r.Context(), func(c *config.Config) error {
 		if id == "new" {
 			rule.ID = config.NewRuleID()
@@ -227,6 +235,28 @@ func (s *Server) itemRuleSave(w http.ResponseWriter, r *http.Request) {
 	}
 	s.App.Log("info", "web", "已保存文章规则："+rule.Name)
 	redirect(w, r, "/items")
+}
+
+// defaultItemRuleName 文章规则名称留空时的默认名：“来源 + 规则”，没选来源时为“全部来源规则”。
+func defaultItemRuleName(r config.ItemRule) string {
+	src := "全部来源"
+	if len(r.Sources) > 0 {
+		names := make([]string, 0, len(r.Sources))
+		for _, id := range r.Sources {
+			for _, f := range source.Feeds {
+				if f.ID == id {
+					names = append(names, f.Name)
+				}
+			}
+		}
+		if len(names) > 0 {
+			src = strings.Join(names, "、")
+		}
+	}
+	if r.PassAll {
+		return src + " 全部文章"
+	}
+	return src + " 规则"
 }
 
 // ---- 补货 ----
@@ -322,6 +352,10 @@ func (s *Server) stockRuleSave(w http.ResponseWriter, r *http.Request) {
 		Name: strings.TrimSpace(r.FormValue("name")), Enabled: checked(r, "enabled"), PushSoldout: checked(r, "push_soldout"),
 		Merchants: slices.Compact(merchants), Products: products,
 	}
+	if len(rule.Merchants)+len(rule.Products) == 0 {
+		s.flash(w, false, "至少要选一个商家或套餐")
+		return
+	}
 	// 名称留空，或仍是按旧选择自动生成的名称（用户没改过）时，按新的选择重新命名；自己起的名字保持不变。
 	if id != "new" {
 		cfg := s.App.Config()
@@ -354,17 +388,30 @@ func (s *Server) stockRuleSave(w http.ResponseWriter, r *http.Request) {
 	redirect(w, r, "/stock")
 }
 
-// defaultStockRuleName 用户没填名称时按所选内容起名，如“DMIT 整家”“DMIT 3 款”。
+// defaultStockRuleName 用户没填名称时按所选内容起名，如“DMIT 整家”“DMIT 3 款”“DMIT、BWH 整家”。
 func (s *Server) defaultStockRuleName(r config.StockRule) string {
 	switch {
+	case len(r.Merchants) == 0 && len(r.Products) == 0:
+		return "未选择内容"
 	case len(r.Merchants) == 1 && len(r.Products) == 0:
 		return s.App.MerchantName(r.Merchants[0]) + " 整家"
+	case len(r.Merchants) <= 3 && len(r.Products) == 0:
+		names := make([]string, len(r.Merchants))
+		for i, m := range r.Merchants {
+			names[i] = s.App.MerchantName(m)
+		}
+		return strings.Join(names, "、") + " 整家"
 	case len(r.Merchants) == 0 && len(r.Products) > 0:
 		m := config.ProductMerchant(r.Products[0])
 		same := !slices.ContainsFunc(r.Products, func(p string) bool { return config.ProductMerchant(p) != m })
 		if same {
 			return fmt.Sprintf("%s %d 款", s.App.MerchantName(m), len(r.Products))
 		}
+	case len(r.Products) == 0:
+		return fmt.Sprintf("%d 家商家整家", len(r.Merchants))
+	}
+	if len(r.Merchants) == 0 {
+		return fmt.Sprintf("%d 款套餐", len(r.Products))
 	}
 	return fmt.Sprintf("%d 家商家、%d 款套餐", len(r.Merchants), len(r.Products))
 }

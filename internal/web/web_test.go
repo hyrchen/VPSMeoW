@@ -165,6 +165,14 @@ func TestStockRuleCRUD(t *testing.T) {
 	}
 	id := rules[0].ID
 
+	// 清空名称保存：按选择自动命名，返回跳转而不是错误。
+	if w := hx("/stock/rules/"+id, url.Values{"enabled": {"on"}, "name": {""}, "merchants": {"dmit", "bwh"}}); w.Header().Get("HX-Redirect") != "/stock" {
+		t.Fatalf("清空名称应能保存: %d %s", w.Code, w.Body.String())
+	}
+	if r := s.App.Config().StockRules[0]; r.Name != "DMIT、BandwagonHost 整家" {
+		t.Errorf("多家整家自动命名 = %q", r.Name)
+	}
+
 	// 编辑：只选两款 DMIT 套餐。
 	hx("/stock/rules/"+id, url.Values{"enabled": {"on"}, "products": {"dmit:1", "dmit:2"}})
 	if r := s.App.Config().StockRules[0]; r.Name != "DMIT 2 款" || len(r.Merchants) != 0 {
@@ -216,6 +224,21 @@ func TestItemRuleSave(t *testing.T) {
 	}
 	if w := hx("/items/rules/new", url.Values{"name": {"空"}}); !strings.Contains(w.Body.String(), "至少需要一个条件") {
 		t.Errorf("没有条件的规则应拒绝: %s", w.Body.String())
+	}
+	// 名称留空：按来源自动命名；编辑时清空名称同样自动命名，不报错。
+	if w := hx("/items/rules/new", url.Values{"enabled": {"on"}, "sources": {"nodeseek"}, "keywords": {"测试"}}); w.Header().Get("HX-Redirect") != "/items" {
+		t.Fatalf("名称留空应能保存: %s", w.Body.String())
+	}
+	rules = s.App.Config().ItemRules
+	r = rules[len(rules)-1]
+	if r.Name != "NodeSeek 规则" {
+		t.Errorf("文章规则自动命名 = %q", r.Name)
+	}
+	if w := hx("/items/rules/"+r.ID, url.Values{"enabled": {"on"}, "pass_all": {"on"}}); w.Header().Get("HX-Redirect") != "/items" {
+		t.Fatalf("编辑时清空名称应能保存: %s", w.Body.String())
+	}
+	if got := s.App.Config().ItemRules[len(rules)-1].Name; got != "全部来源 全部文章" {
+		t.Errorf("清空名称后自动命名 = %q", got)
 	}
 	// 来源设置。
 	hx("/settings/feeds", url.Values{"nodeseek_enabled": {"on"}, "nodeseek_interval": {"30"}, "meowblog_interval": {"600"}, "gwvps_interval": {"900"}})

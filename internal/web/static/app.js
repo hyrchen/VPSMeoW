@@ -26,7 +26,9 @@
           dlg.querySelectorAll('input[type="password"]').forEach(function (i) { i.value = ""; });
         }
       }
-    } else if (!e.detail.successful && xhr.status) {
+    } else if (xhr.status >= 400) {
+      // 按状态码判断：保存后的 HX-Redirect 由站内导航接管（取消了 htmx 的后续处理），
+      // 此时 htmx 不会把请求标记为成功，不能用 e.detail.successful。
       toast("error", xhr.status === 404 ? "内容不存在或已被删除" : "请求失败（HTTP " + xhr.status + "）");
     }
   });
