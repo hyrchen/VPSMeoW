@@ -675,6 +675,11 @@ func (s *Server) runNow(w http.ResponseWriter, r *http.Request) {
 	s.flash(w, true, "已触发")
 }
 
+// statusRows 返回总览页接口状态表的行，来源状态变化时由前端局部刷新。
+func (s *Server) statusRows(w http.ResponseWriter, r *http.Request) {
+	s.render(w, "status-rows", map[string]any{"Statuses": s.App.Statuses(), "Cfg": s.App.Config()})
+}
+
 // ---- SSE ----
 
 func (s *Server) sse(w http.ResponseWriter, r *http.Request) {

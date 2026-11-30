@@ -179,10 +179,14 @@ func (a *App) Statuses() []SourceStatus {
 	return out
 }
 
+// updateStatus 修改来源状态，并通知前端（总览页的接口状态表据此局部刷新）。
 func (a *App) updateStatus(id string, fn func(s *SourceStatus)) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	fn(a.status[id])
+	a.mu.Unlock()
+	if a.Hub != nil {
+		a.Hub.Publish(Event{Kind: "status"})
+	}
 }
 
 // Log 输出运行日志到标准错误，部署后用 docker logs 查看；不写数据库。

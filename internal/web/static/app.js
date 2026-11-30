@@ -271,6 +271,14 @@
         pageCache.clear();
         if (isDigestPage()) navigate(location.href, { replace: true, fresh: true, scroll: window.scrollY });
       });
+      // 来源状态变化：总览页的接口状态表自己监听 status-changed 局部刷新（模板里限流 2 秒）。
+      es.addEventListener("status", function () {
+        if (document.getElementById("status-rows")) document.body.dispatchEvent(new CustomEvent("status-changed"));
+      });
+      // 断线重连后状态可能已变，补刷一次。
+      es.addEventListener("open", function () {
+        if (document.getElementById("status-rows")) document.body.dispatchEvent(new CustomEvent("status-changed"));
+      });
     } else if (!need && es) {
       es.close();
       es = null;

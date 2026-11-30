@@ -102,6 +102,7 @@ func (s *Server) Handler() http.Handler {
 	auth := func(h http.HandlerFunc) http.Handler { return s.requireAuth(h) }
 	mux.Handle("POST /logout", auth(s.logout))
 	mux.Handle("GET /{$}", auth(s.dashboard))
+	mux.Handle("GET /status/rows", auth(s.statusRows))
 
 	mux.Handle("GET /digests", auth(s.digestsPage))
 	mux.Handle("GET /digests/settings", auth(s.digestSettingsPage))

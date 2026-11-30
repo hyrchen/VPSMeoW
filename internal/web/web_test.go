@@ -23,7 +23,7 @@ func TestTemplatesParse(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"dashboard", "digests", "digest-settings", "digest-rows", "item-rules", "item-rule-form", "items-history",
-		"item-list", "stock-rules", "stock-rule-form", "stock-history", "stock-list", "stock-rows", "rule-toggle", "dialogs"} {
+		"item-list", "stock-rules", "stock-rule-form", "stock-history", "stock-list", "stock-rows", "rule-toggle", "dialogs", "status-rows"} {
 		if s.tmpl.Lookup(name) == nil {
 			t.Errorf("缺少模板 %s", name)
 		}
@@ -89,7 +89,7 @@ func TestPagesRender(t *testing.T) {
 	})
 
 	dash := get("/")
-	for _, want := range []string{"接口状态", "NodeSeek", "AI 接口", "最新简报正文", "待重试", "docker logs", "user-menu", "dlg-account", "github.com/hyrchen/VPSMeoW", "theme-switch"} {
+	for _, want := range []string{"接口状态", "NodeSeek", "AI 接口", "最新简报正文", "待重试", "docker logs", "user-menu", "dlg-account", "github.com/hyrchen/VPSMeoW", "theme-switch", `id="status-rows"`} {
 		if !strings.Contains(dash, want) {
 			t.Errorf("总览缺少 %q", want)
 		}
@@ -101,6 +101,9 @@ func TestPagesRender(t *testing.T) {
 	}
 	if d := get("/digests"); !strings.Contains(d, "最新简报正文") || !strings.Contains(d, "立即生成") {
 		t.Error("简报历史页缺内容")
+	}
+	if rows := get("/status/rows"); !strings.HasPrefix(strings.TrimSpace(rows), `<tbody id="status-rows"`) || !strings.Contains(rows, "StockPing") || strings.Contains(rows, "<html") {
+		t.Errorf("接口状态片段错误: %.200s", rows)
 	}
 	if d := get("/digests/settings"); !strings.Contains(d, "API Key") || !strings.Contains(d, "提示词") {
 		t.Error("简报设置页应包含 AI 接口与生成设置")

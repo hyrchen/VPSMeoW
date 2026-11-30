@@ -4,7 +4,7 @@ import "sync"
 
 // Event 是推给前端 SSE 的轻量通知，前端据此拉取对应片段。
 type Event struct {
-	Kind string // item | stock
+	Kind string // item | stock | digest | status（来源状态变化，ID 为 0）
 	ID   int64
 }
 

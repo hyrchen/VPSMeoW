@@ -25,27 +25,7 @@
     <div class="table-container">
     <table class="table status-table min-w-[44rem]">
       <thead><tr><th class="ps-6">来源</th><th>状态</th><th>最近成功</th><th>最近一轮</th><th class="pe-6"></th></tr></thead>
-      <tbody>
-      {{range .Statuses}}
-      <tr>
-        <td class="ps-6 font-medium">{{.Name}}</td>
-        <td class="min-w-56 whitespace-normal">
-          <span class="inline-flex items-center gap-2 whitespace-nowrap"><span class="dot" data-state="{{if .LastError}}bad{{else if not .LastOK.IsZero}}ok{{end}}"></span>{{if .LastError}}<span class="text-destructive">连续失败 {{.Failures}} 次</span>{{else if .LastOK.IsZero}}等待中{{else}}正常{{end}}</span>
-          {{with .LastError}}<p class="mt-1 line-clamp-2 max-w-md text-xs break-all text-muted-foreground" title="{{.}}">{{.}}</p>{{end}}
-        </td>
-        <td class="text-muted-foreground" title="{{fmtFull .LastOK}}">{{ago .LastOK}}</td>
-        <td class="text-muted-foreground tabular-nums">{{if eq .ID "stock"}}本次运行收到 {{.LastTotal}} 条事件{{else if .LastRun.IsZero}}—{{else}}{{.LastTotal}} 条，新增 {{.LastNew}}{{end}}</td>
-        <td class="pe-6 text-end"><button class="btn" data-variant="outline" data-size="sm" hx-post="/actions/run/{{.ID}}" hx-swap="none" aria-label="立即运行 {{.Name}}">{{template "icon" "play"}}<span class="max-sm:hidden">立即运行</span></button></td>
-      </tr>
-      {{end}}
-      <tr>
-        <td class="ps-6 font-medium">AI 接口</td>
-        <td><span class="inline-flex items-center gap-2"><span class="dot" data-state="{{if $cfg.AI.Ready}}ok{{end}}"></span>{{if $cfg.AI.Ready}}已配置{{else if $cfg.AI.Enabled}}配置不完整{{else}}未启用{{end}}</span></td>
-        <td class="text-muted-foreground">{{if $cfg.AI.Ready}}{{$cfg.AI.Model}}{{else}}—{{end}}</td>
-        <td class="text-muted-foreground">{{if $cfg.Digest.Enabled}}每天 {{join $cfg.Digest.Times "、"}}{{else}}定时简报未开启{{end}}</td>
-        <td class="pe-6 text-end">{{if $cfg.AI.Ready}}<button class="btn" data-variant="outline" data-size="sm" hx-post="/actions/test-ai" hx-swap="none">测试连接</button>{{else}}<a class="btn" data-variant="outline" data-size="sm" href="/digests/settings">{{template "icon" "settings"}}去配置</a>{{end}}</td>
-      </tr>
-      </tbody>
+      {{template "status-rows" (dict "Statuses" .Statuses "Cfg" $cfg)}}
     </table>
     </div>
   </section>
@@ -78,4 +58,29 @@
   </header>
   {{with .Href}}<section><a class="btn" data-variant="outline" data-size="sm" href="{{.}}">{{$.Action}}</a></section>{{end}}
 </div>
+{{end}}
+
+{{/* 接口状态表的行：总览页首次渲染；来源状态变化时由 SSE 触发、经 /status/rows 局部刷新（限流 2 秒），另每分钟刷新一次“几分钟前”。参数：Statuses Cfg。 */}}
+{{define "status-rows"}}
+<tbody id="status-rows" hx-get="/status/rows" hx-trigger="status-changed from:body throttle:2s, every 60s" hx-swap="outerHTML">
+      {{range .Statuses}}
+      <tr>
+        <td class="ps-6 font-medium">{{.Name}}</td>
+        <td class="min-w-56 whitespace-normal">
+          <span class="inline-flex items-center gap-2 whitespace-nowrap"><span class="dot" data-state="{{if .LastError}}bad{{else if not .LastOK.IsZero}}ok{{end}}"></span>{{if .LastError}}<span class="text-destructive">连续失败 {{.Failures}} 次</span>{{else if .LastOK.IsZero}}等待中{{else}}正常{{end}}</span>
+          {{with .LastError}}<p class="mt-1 line-clamp-2 max-w-md text-xs break-all text-muted-foreground" title="{{.}}">{{.}}</p>{{end}}
+        </td>
+        <td class="text-muted-foreground" title="{{fmtFull .LastOK}}">{{ago .LastOK}}</td>
+        <td class="text-muted-foreground tabular-nums">{{if eq .ID "stock"}}本次运行收到 {{.LastTotal}} 条事件{{else if .LastRun.IsZero}}—{{else}}{{.LastTotal}} 条，新增 {{.LastNew}}{{end}}</td>
+        <td class="pe-6 text-end"><button class="btn" data-variant="outline" data-size="sm" hx-post="/actions/run/{{.ID}}" hx-swap="none" aria-label="立即运行 {{.Name}}">{{template "icon" "play"}}<span class="max-sm:hidden">立即运行</span></button></td>
+      </tr>
+      {{end}}
+      <tr>
+        <td class="ps-6 font-medium">AI 接口</td>
+        <td><span class="inline-flex items-center gap-2"><span class="dot" data-state="{{if $.Cfg.AI.Ready}}ok{{end}}"></span>{{if $.Cfg.AI.Ready}}已配置{{else if $.Cfg.AI.Enabled}}配置不完整{{else}}未启用{{end}}</span></td>
+        <td class="text-muted-foreground">{{if $.Cfg.AI.Ready}}{{$.Cfg.AI.Model}}{{else}}—{{end}}</td>
+        <td class="text-muted-foreground">{{if $.Cfg.Digest.Enabled}}每天 {{join $.Cfg.Digest.Times "、"}}{{else}}定时简报未开启{{end}}</td>
+        <td class="pe-6 text-end">{{if $.Cfg.AI.Ready}}<button class="btn" data-variant="outline" data-size="sm" hx-post="/actions/test-ai" hx-swap="none">测试连接</button>{{else}}<a class="btn" data-variant="outline" data-size="sm" href="/digests/settings">{{template "icon" "settings"}}去配置</a>{{end}}</td>
+      </tr>
+      </tbody>
 {{end}}
