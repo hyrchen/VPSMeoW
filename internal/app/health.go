@@ -55,7 +55,7 @@ func (a *App) allSourcesRan() bool {
 		var enabled bool
 		switch s.ID {
 		case "stock":
-			enabled = len(cfg.EventMerchants()) > 0
+			enabled = len(cfg.StockPingMerchants()) > 0
 		case "exchange":
 			enabled = cfg.Stock.Exchange.Enabled
 		default:

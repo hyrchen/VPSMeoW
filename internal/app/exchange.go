@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 
 const (
 	// exchangeMerchant 为交易所在目录里的商家 ID，与 StockPing 的商家不会撞车。
-	exchangeMerchant = "dw-exchange"
+	exchangeMerchant = config.ExchangeMerchant
 	exchangeName     = "DataWave 交易所"
 	// exchangeURL 为挂单页面，作为推送与历史里的链接。
 	exchangeURL = "https://datawave.sh/console/exchange"
@@ -29,9 +30,15 @@ const (
 // runExchange 按设置的间隔轮询交易所；关闭时把这家的挂单从目录里摘掉。
 func (a *App) runExchange(ctx context.Context) {
 	for {
+		// 交易所轮询顺带补推失败的事件：只盯交易所、没有 StockPing 规则时，
+		// 补货轮询不会运行，这些待推送的事件否则永远等不到重试。
+		a.retryPendingStock(ctx)
 		cfg := a.Config().Stock.Exchange
 		if !cfg.Enabled {
+			// 与目录刷新互斥：否则正在进行的全量刷新可能把刚摘掉的挂单又保留回来。
+			a.catalogMu.Lock()
 			a.catalog.dropMerchant(exchangeMerchant)
+			a.catalogMu.Unlock()
 			a.updateStatus("exchange", func(s *SourceStatus) {
 				*s = SourceStatus{ID: s.ID, Name: s.Name}
 			})
@@ -61,14 +68,43 @@ func (a *App) RefreshExchange(ctx context.Context) error {
 		return err
 	}
 	products := exchangeProducts(listings)
-	added := addedProducts(a.CatalogSnapshot(), products)
+	prev := a.CatalogSnapshot()
+	// 目录里还没有交易所这家商家（首次接入或重新开启）：这一轮只建立目录与价格基线，
+	// 否则当前所有在售挂单都会当成“新上架”一次性推出去。
+	seed := !catalogHasMerchant(prev, exchangeMerchant)
+	added := addedProducts(prev, products)
+	before := len(a.Products(exchangeMerchant))
 	a.catalog.replaceMerchant(exchangeMerchantNode(cfg, products), products)
-	a.recordNewListings(ctx, cfg, added)
-	a.recordPriceChanges(ctx, products)
+	if seed {
+		a.seedPrices(ctx, products)
+	} else {
+		a.recordNewListings(ctx, cfg, added)
+		a.recordPriceChanges(ctx, products)
+	}
+	if len(added) > 0 || before != len(products) {
+		a.persistCatalog(ctx)
+	}
+	newCount := len(added)
+	if seed {
+		newCount = 0 // 首轮是建立基线，不能算“新增”
+	}
 	a.updateStatus("exchange", func(s *SourceStatus) {
-		s.LastTotal, s.LastNew = len(products), len(added)
+		s.LastTotal, s.LastNew = len(products), newCount
 	})
 	return nil
+}
+
+// catalogHasMerchant 判断目录里是否已有这家商家。
+func catalogHasMerchant(cat *Catalog, id string) bool {
+	if cat == nil {
+		return false
+	}
+	for _, m := range cat.Merchants {
+		if m.ID == id {
+			return true
+		}
+	}
+	return slices.ContainsFunc(cat.Products, func(p source.Product) bool { return p.Merchant == id })
 }
 
 // exchangeMerchantNode 生成目录里的商家节点，供规则选择器显示“DataWave 交易所”。
@@ -88,7 +124,7 @@ func exchangeMerchantNode(cfg *config.Config, products []source.Product) source.
 }
 
 // exchangeProducts 把挂单映射成目录里的套餐：名称是挂单标题，产品行是机房，价格是挂单价。
-// 备注里通常是卖家贴的测评链接，附在名称后面便于判断线路质量。
+// 续费价、到期时间、已用流量与卖家放进配置说明，推送与历史里都能看到。
 func exchangeProducts(listings []source.DataWaveListing) []source.Product {
 	out := make([]source.Product, 0, len(listings))
 	for _, l := range listings {

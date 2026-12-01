@@ -14,7 +14,7 @@
 
 {{if not $cfg.Stock.Enabled}}<div class="alert mb-4" role="status">{{template "icon" "alert"}}<h2>补货监控已停用</h2><section>规则暂不生效。在下方“补货设置”里开启。</section></div>{{end}}
 <div class="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm text-muted-foreground">
-  <p class="flex items-center gap-2"><span class="dot" data-state="{{if .Listening}}ok{{end}}"></span>{{if .Listening}}正在实时监听 {{len .Listening}} 家商家的补货事件，其余商家不请求事件接口。{{else}}没有启用的规则，目前不请求任何补货事件。{{end}}</p>
+  <p class="flex items-center gap-2"><span class="dot" data-state="{{if or .Listening .ExchangeEnabled}}ok{{end}}"></span>{{if .Listening}}正在实时监听 {{len .Listening}} 家商家的补货事件，其余商家不请求事件接口。{{else if .ExchangeEnabled}}交易所监控运行中；没有 StockPing 规则时不请求补货事件接口。{{else}}没有启用的规则，目前不请求任何补货事件。{{end}}</p>
   <span class="flex items-center gap-1 text-xs">商家目录每 30 分钟全量更新，启用规则涉及的商家每 5 分钟快刷一次{{if .FetchedAt}}；全量上次 {{ago .FetchedAt}}{{end}}
     <button type="button" class="btn" data-variant="ghost" data-size="sm" hx-post="/stock/refresh" hx-swap="none">{{template "icon" "refresh"}}立即更新</button></span>
 </div>

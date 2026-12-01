@@ -27,7 +27,7 @@ const (
 func (a *App) runStock(ctx context.Context) {
 	backoff := time.Second
 	for {
-		if len(a.Config().EventMerchants()) == 0 {
+		if len(a.Config().StockPingMerchants()) == 0 {
 			a.updateStatus("stock", func(s *SourceStatus) { s.LastError, s.Failures, s.FailingSince = "", 0, time.Time{} })
 			// 补货规则变化时 SaveConfig 会唤醒这里。
 			if !a.sleep(ctx, "stock", time.Hour) {
@@ -61,7 +61,7 @@ func (a *App) PollStock(ctx context.Context, wait int) error {
 	case <-a.wake["stock"]:
 	default:
 	}
-	merchants := a.Config().EventMerchants()
+	merchants := a.Config().StockPingMerchants()
 	scope := strings.Join(merchants, ",")
 	raw, ok, err := a.Store.Get(ctx, stockCursorKey)
 	if err != nil {
@@ -262,7 +262,11 @@ func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source
 	return rec, nil
 }
 
+// retryPendingStock 补推失败的事件。补货轮询与交易所轮询都会调用，
+// 用 retryMu 串行化，避免两条轮询同时取到同一批待推送事件而重复发送。
 func (a *App) retryPendingStock(ctx context.Context) {
+	a.retryMu.Lock()
+	defer a.retryMu.Unlock()
 	if a.Config().Meow.Nickname == "" {
 		return
 	}

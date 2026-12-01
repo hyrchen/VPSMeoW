@@ -394,7 +394,8 @@ func defaultItemRuleName(r config.ItemRule) string {
 // 页面数据全部来自本地：目录每 30 分钟预取一次并缓存，历史来自本地事件库，打开页面不请求 StockPing。
 
 func (s *Server) stockRulesPage(w http.ResponseWriter, r *http.Request) {
-	data := map[string]any{"Listening": s.App.Config().EventMerchants()}
+	cfg := s.App.Config()
+	data := map[string]any{"Listening": cfg.StockPingMerchants(), "ExchangeEnabled": cfg.Stock.Exchange.Enabled}
 	if cat := s.App.CatalogSnapshot(); cat != nil {
 		data["FetchedAt"] = cat.FetchedAt
 	}

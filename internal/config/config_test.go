@@ -82,6 +82,21 @@ func TestEventMerchants(t *testing.T) {
 	if len(c.EventMerchants()) != 0 {
 		t.Error("补货监控停用时不监听任何商家")
 	}
+	// 交易所是本地来源：规则覆盖它时事件商家包含它，但请求 StockPing 时要排除。
+	c.Stock.Enabled = true
+	c.StockRules = append(c.StockRules, StockRule{ID: "e", Name: "交易所", Enabled: true, Merchants: []string{ExchangeMerchant}})
+	if got := c.EventMerchants(); len(got) != 3 {
+		t.Errorf("事件商家应包含交易所: %v", got)
+	}
+	got := c.StockPingMerchants()
+	if len(got) != 2 {
+		t.Fatalf("StockPing 商家应排除交易所: %v", got)
+	}
+	for _, m := range got {
+		if m == ExchangeMerchant {
+			t.Errorf("StockPing 商家不应包含交易所: %v", got)
+		}
+	}
 	if got := (StockRule{Merchants: []string{"dmit"}, Products: []string{"bwh:1", "dmit:2", "bwh:3"}}).MerchantIDs(); len(got) != 2 {
 		t.Errorf("MerchantIDs = %v", got)
 	}

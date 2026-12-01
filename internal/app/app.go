@@ -58,6 +58,8 @@ type App struct {
 	catalog catalogState
 	// catalogMu 串行化全量刷新与关注商家快刷，避免两次刷新交错导致同一新上架被重复记录。
 	catalogMu sync.Mutex
+	// retryMu 串行化待推送事件的补推，补货轮询与交易所轮询都会触发。
+	retryMu sync.Mutex
 }
 
 func New(ctx context.Context, st *store.Store) (*App, error) {

@@ -125,6 +125,23 @@ func (a *App) recordPriceChanges(ctx context.Context, products []source.Product)
 	a.pushStockBatch(ctx, toPush)
 }
 
+// seedPrices 只把当前价格写成基线，不产生改价事件（首次接入交易所时建立基线用）。
+func (a *App) seedPrices(ctx context.Context, products []source.Product) {
+	now := time.Now()
+	var prices []store.ProductPrice
+	for _, p := range products {
+		pp, ok := priceOf(p)
+		if !ok {
+			continue
+		}
+		pp.Updated = now
+		prices = append(prices, pp)
+	}
+	if err := a.Store.SavePriceBaselines(ctx, prices); err != nil {
+		a.Log("error", "stock", err.Error())
+	}
+}
+
 // merchantNameOf 优先用产品自带的商家名，缺失时回退到目录里的商家名。
 func (a *App) merchantNameOf(p source.Product) string {
 	if p.MerchantName != "" {

@@ -62,6 +62,20 @@ func TestDataWaveUnauthorized(t *testing.T) {
 	}
 }
 
+// 403 且不是鉴权 JSON（例如 Cloudflare 拦截页）时，不能误导用户去换令牌。
+func TestDataWaveBlocked(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`<html><body>Attention Required! | Cloudflare</body></html>`))
+	}))
+	t.Cleanup(srv.Close)
+	d := &DataWave{Base: srv.URL, Client: srv.Client()}
+	_, err := d.Listings(context.Background(), "tok")
+	if err == nil || !strings.Contains(err.Error(), "拦截") {
+		t.Fatalf("错误 = %v", err)
+	}
+}
+
 // 挂单超过一页时按 pageNum 翻完，避免只监控前 100 条。
 func TestDataWavePagination(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

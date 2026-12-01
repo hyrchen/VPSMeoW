@@ -1,6 +1,7 @@
 package source
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -106,7 +107,12 @@ func (d *DataWave) page(ctx context.Context, base, token string, page int) ([]Da
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, 0, fmt.Errorf("DataWave 登录令牌无效或已失效（HTTP %d），请在补货设置里重新填写", resp.StatusCode)
+		// 403 也可能是 Cloudflare 拦截页：只有返回 JSON 里的鉴权提示才归因到令牌，
+		// 否则提示网络侧拦截，避免用户反复换令牌却无效。
+		if bytes.Contains(body, []byte("认证失败")) || resp.StatusCode == http.StatusUnauthorized {
+			return nil, 0, fmt.Errorf("DataWave 登录令牌无效或已失效（HTTP %d），请在补货设置里重新填写", resp.StatusCode)
+		}
+		return nil, 0, fmt.Errorf("DataWave 交易所请求被拦截（HTTP %d），可能是 Cloudflare 或出口 IP 问题", resp.StatusCode)
 	default:
 		return nil, 0, fmt.Errorf("DataWave 交易所请求失败: HTTP %d", resp.StatusCode)
 	}

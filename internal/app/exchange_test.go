@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,30 @@ import (
 	"github.com/hyrchen/VPSMeoW/internal/source"
 	"github.com/hyrchen/VPSMeoW/internal/store"
 )
+
+// newTestAppAt 在指定数据库文件上启动实例，用于模拟“同一个库重启后再起一个进程”。
+func newTestAppAt(t *testing.T, path string) (*App, *meowStub) {
+	t.Helper()
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	a, err := New(context.Background(), st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &meowStub{}
+	srv := httptest.NewServer(http.HandlerFunc(m.handler))
+	t.Cleanup(srv.Close)
+	a.Meow.Base = srv.URL
+	cfg := a.Config().Clone()
+	cfg.Meow.Nickname = "tester"
+	if err := a.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	return a, m
+}
 
 // exchangeServer 模拟 DataWave 交易所的在售列表接口。
 func exchangeServer(t *testing.T, listings *[]source.DataWaveListing) *httptest.Server {
@@ -123,6 +148,107 @@ func TestExchangeListingsShareStockPipeline(t *testing.T) {
 	slices.Sort(types)
 	if !slices.Equal(types, []string{"new", "price"}) {
 		t.Errorf("交易所事件 = %v", types)
+	}
+}
+
+// 首次接入交易所只建立目录与价格基线，不把当前所有在售挂单当成新上架一次推出去；
+// 之后新增挂单照常推送，改价能对上基线。
+func TestExchangeFirstPollSeedsSilently(t *testing.T) {
+	a, m := newTestApp(t)
+	ctx := context.Background()
+	listings := []source.DataWaveListing{
+		exchangeListing(1, "TW STD 1T", 12),
+		exchangeListing(2, "HK STD 1T", 40),
+		exchangeListing(3, "JP STD 1T", 40),
+	}
+	srv := exchangeServer(t, &listings)
+	a.DataWave.Base = srv.URL
+
+	cfg := a.Config().Clone()
+	cfg.Stock.Exchange = config.Exchange{Enabled: true, Token: "tok", IntervalSec: 180}
+	cfg.StockRules = []config.StockRule{{
+		ID: "r1", Name: "DataWave 交易所", Enabled: true, Merchants: []string{exchangeMerchant},
+		PushNew: true, PushPrice: true,
+	}}
+	if err := a.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.RefreshExchange(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.sent(); len(got) != 0 {
+		t.Fatalf("首次接入不应推送现有挂单: %v", got)
+	}
+	if events, _, _ := a.Store.ListStockEvents(ctx, store.StockQuery{View: "all"}); len(events) != 0 {
+		t.Fatalf("首次接入不应记事件: %+v", events)
+	}
+	if len(a.Products(exchangeMerchant)) != 3 {
+		t.Fatalf("挂单应进目录: %+v", a.Products(exchangeMerchant))
+	}
+
+	// 基线已建立：只改价也应被识别。
+	listings[0].Price = 9
+	if err := a.RefreshExchange(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.sent(); len(got) != 1 || !strings.HasPrefix(got[0], "🔽 DataWave 交易所 价格变动") {
+		t.Fatalf("改价推送 = %v", got)
+	}
+
+	// 新增一条挂单只推这一条。
+	listings = append(listings, exchangeListing(4, "SG STD 1T", 30))
+	if err := a.RefreshExchange(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.sent(); len(got) != 2 || !strings.HasPrefix(got[1], "🆕 DataWave 交易所 新上架｜SG STD 1T") {
+		t.Fatalf("新增挂单推送 = %v", got)
+	}
+}
+
+// 快刷拿到的新套餐必须落盘：否则重启后目录里没有它，下一轮快刷会重复记录同一条“新上架”。
+func TestFastRefreshPersistsNewProducts(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "t.db")
+	a, m := newTestAppAt(t, path)
+	merchants := []source.Merchant{{ID: "dmit", Name: "DMIT"}}
+	products := []source.Product{{ID: "dmit:1", Merchant: "dmit", Name: "LAX"}}
+	srv := catalogServer(t, &merchants, &products)
+	a.StockPing.Base = srv.URL
+	cfg := a.Config().Clone()
+	cfg.StockRules = []config.StockRule{{ID: "r1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}, PushNew: true}}
+	if err := a.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RefreshCatalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	products = append(products, source.Product{ID: "dmit:2", Merchant: "dmit", Name: "HKG"})
+	if err := a.RefreshWatched(ctx, []string{"dmit"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.sent(); len(got) != 1 || !strings.HasPrefix(got[0], "🆕 DMIT 新上架") {
+		t.Fatalf("快刷新上架推送 = %v", got)
+	}
+
+	// 模拟重启：同一个数据库新建实例，目录应从缓存里恢复出 dmit:2。
+	a2, m2 := newTestAppAt(t, path)
+	if _, ok := a2.Product("dmit:2"); !ok {
+		t.Fatal("快刷发现的新套餐应已写入目录缓存")
+	}
+	a2.StockPing.Base = srv.URL
+	if err := a2.RefreshWatched(ctx, []string{"dmit"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := m2.sent(); len(got) != 0 {
+		t.Fatalf("重启后不应重复推送新上架: %v", got)
+	}
+	if _, _, err := a2.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Type: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	news, _, _ := a2.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Type: "new"})
+	if len(news) != 1 {
+		t.Errorf("重启后不应重复记录新上架: %+v", news)
 	}
 }
 

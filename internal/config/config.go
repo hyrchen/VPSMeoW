@@ -230,6 +230,10 @@ func ProductMerchant(id string) string {
 	return m
 }
 
+// ExchangeMerchant 为 DataWave 交易挂在目录与补货规则里的商家 ID。
+// 它不是 StockPing 的商家，事件与目录都由本地轮询生成，因此请求 StockPing 时要排除。
+const ExchangeMerchant = "dw-exchange"
+
 // EventMerchants 返回需要请求补货事件的商家：启用的补货规则涉及的商家，去重排序。
 // 补货监控停用时为空，完全不请求事件接口。
 func (c *Config) EventMerchants() []string {
@@ -255,6 +259,19 @@ func (c *Config) EventMerchants() []string {
 		out = append(out, m)
 	}
 	slices.Sort(out)
+	return out
+}
+
+// StockPingMerchants 返回要向 StockPing 请求事件的商家：启用规则涉及的商家里去掉交易所。
+// 交易所挂单由本地轮询，混进 StockPing 的商家过滤只会多一个空请求。
+func (c *Config) StockPingMerchants() []string {
+	merchants := c.EventMerchants()
+	out := make([]string, 0, len(merchants))
+	for _, m := range merchants {
+		if m != ExchangeMerchant {
+			out = append(out, m)
+		}
+	}
 	return out
 }
 

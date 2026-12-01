@@ -135,6 +135,19 @@ func (c *catalogState) setMerchantLocked(m source.Merchant) {
 	c.data.Merchants = append(c.data.Merchants, m)
 }
 
+// clone 复制一份目录供序列化，避免与实时事件修正并发读写同一份数据。
+func (c *catalogState) clone() *Catalog {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.data == nil {
+		return nil
+	}
+	cp := *c.data
+	cp.Merchants = append([]source.Merchant(nil), c.data.Merchants...)
+	cp.Products = append([]source.Product(nil), c.data.Products...)
+	return &cp
+}
+
 // loadCatalog 从数据库恢复上次的目录。
 func (a *App) loadCatalog(ctx context.Context) {
 	raw, ok, err := a.Store.Get(ctx, catalogKey)
@@ -193,6 +206,23 @@ func (a *App) RefreshCatalog(ctx context.Context) error {
 	return nil
 }
 
+// persistCatalog 把当前目录写回数据库。快刷拿到的新套餐必须落盘：
+// 否则重启后数据库里的目录没有它们，下一轮快刷会把同一批套餐再记一次“新上架”并重复推送。
+func (a *App) persistCatalog(ctx context.Context) {
+	cat := a.catalog.clone()
+	if cat == nil {
+		return
+	}
+	data, err := json.Marshal(cat)
+	if err != nil {
+		a.Log("error", "stock", "目录序列化失败："+err.Error())
+		return
+	}
+	if err := a.Store.Set(ctx, catalogKey, string(data)); err != nil {
+		a.Log("error", "stock", "目录缓存写入失败："+err.Error())
+	}
+}
+
 // RefreshWatched 只拉取启用规则涉及的商家（一次请求），用于更快发现新上架与改价。
 // 与全量刷新共用一把锁：两者都会改目录，交错执行会让新上架被重复判定。
 func (a *App) RefreshWatched(ctx context.Context, merchants []string) error {
@@ -213,6 +243,9 @@ func (a *App) RefreshWatched(ctx context.Context, merchants []string) error {
 	cfg := a.Config()
 	a.recordNewListings(ctx, cfg, added)
 	a.recordPriceChanges(ctx, products)
+	if len(added) > 0 {
+		a.persistCatalog(ctx)
+	}
 	return nil
 }
 
@@ -401,7 +434,7 @@ func (a *App) runCatalog(ctx context.Context) {
 func (a *App) runWatched(ctx context.Context) {
 	for {
 		cfg := a.Config()
-		merchants := cfg.EventMerchants()
+		merchants := cfg.StockPingMerchants()
 		if len(merchants) == 0 {
 			if !a.sleep(ctx, "watched", time.Hour) {
 				return
