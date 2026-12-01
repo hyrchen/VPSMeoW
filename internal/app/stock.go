@@ -322,8 +322,8 @@ func planStockPushes(recs []*store.StockEvent) []stockPush {
 		for _, r := range g {
 			products[r.ProductID] = true
 		}
-		// 新上架每个商家一条，不论几款都合并。
-		if len(products) >= mergeMin || k.typ == "new" {
+		// 新上架每个商家一条，不论几款都合并；改价同理，避免商家整体调价时连发。
+		if len(products) >= mergeMin || k.typ == "new" || k.typ == "price" {
 			out = append(out, stockPush{events: g})
 			continue
 		}
@@ -349,6 +349,8 @@ func (a *App) pushStockBatch(ctx context.Context, recs []*store.StockEvent) {
 			msg = FormatNewMerchant(p.events[0])
 		case p.events[0].Type == "new":
 			msg = FormatNewProducts(p.events, cfg.Meow.ShowLink)
+		case p.events[0].Type == "price":
+			msg = FormatPriceChanges(p.events, cfg.Meow.ShowLink)
 		case len(p.events) == 1:
 			msg = FormatStock(p.events[0], cfg.Meow.ShowLink)
 		default:

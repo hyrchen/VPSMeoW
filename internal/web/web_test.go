@@ -84,6 +84,7 @@ func TestPagesRender(t *testing.T) {
 	s.App.Store.InsertDigest(ctx, &store.Digest{CreatedAt: now, PeriodStart: now.Add(-time.Hour), PeriodEnd: now, ItemCount: 3, Content: "最新简报正文", Trigger: "schedule", PushStatus: store.PushPending, Material: "素材原文XYZ", Model: "deepseek-chat", PromptTokens: 900, CompletionTokens: 100})
 	s.App.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 1, Type: "restock", TS: now, ProductID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", Price: "$12.5/月", Matched: true, MatchReason: "DMIT 整家", PushStatus: store.PushSent})
 	s.App.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 2, Type: "soldout", TS: now, ProductID: "dmit:2", Merchant: "dmit", MerchantName: "DMIT", Name: "HKG.Lite", Matched: true, MatchReason: "DMIT 整家（售罄不推送）", PushStatus: store.PushNone})
+	s.App.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 3, Type: "price", TS: now, ProductID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", Price: "$9.9/月", OldPrice: "$12.5/月", Matched: false, MatchReason: "DMIT 整家（价格变动不推送）", PushStatus: store.PushNone})
 	s.App.UpdateConfig(ctx, func(c *config.Config) error {
 		c.StockRules = []config.StockRule{{ID: "s1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}}, {ID: "s2", Name: "老套餐", Enabled: false, Products: []string{"gone:9"}}}
 		// 默认配置不预置文章规则，这里建一条用于渲染列表与规则表单。
@@ -170,6 +171,13 @@ func TestPagesRender(t *testing.T) {
 	}
 	if all := get("/stock/history?view=all&type=soldout"); !strings.Contains(all, "HKG.Lite") || strings.Contains(all, "LAX.Pro") {
 		t.Error("筛选全部事件里的售罄应只显示 HKG.Lite")
+	}
+	// 改价记录：类型徽章、旧价 → 新价与幅度，筛选下拉里也有这一项。
+	if price := get("/stock/history?view=all&type=price"); !strings.Contains(price, "价格变动") || !strings.Contains(price, "$12.5/月 → $9.9/月（-21%）") {
+		t.Errorf("改价记录展示错误: %.400s", price)
+	}
+	if all := get("/stock/history?view=all"); !strings.Contains(all, `value="price"`) {
+		t.Error("补货历史的类型筛选应包含价格变动")
 	}
 	if m := get("/stock/history?merchant=bwh&view=all"); strings.Contains(m, "LAX.Pro") {
 		t.Error("按商家筛选无效")

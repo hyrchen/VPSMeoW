@@ -21,7 +21,9 @@ type StockEvent struct {
 	SpecText     string
 	URL          string
 	// Price 为价格文本（如 "¥120/月"），来自 StockPing；上游未提供时为空。
-	Price      string
+	Price string
+	// OldPrice 只对改价事件（type=price）有意义，保存变化前的价格文本。
+	OldPrice   string
 	StockQty   *int64
 	InStockSec *int64
 	// InStock：新上架时是否有货（只对 new 有意义；补货 / 售罄的状态由 Type 表示）。
@@ -36,13 +38,13 @@ type StockEvent struct {
 	Received time.Time
 }
 
-const stockCols = `seq, type, ts, product_id, merchant, merchant_name, line, name, spec_text, url, price, stock_qty, in_stock_sec, in_stock, matched, match_reason, picked, push_status, push_error, received`
+const stockCols = `seq, type, ts, product_id, merchant, merchant_name, line, name, spec_text, url, price, old_price, stock_qty, in_stock_sec, in_stock, matched, match_reason, picked, push_status, push_error, received`
 
 func scanStock(row interface{ Scan(...any) error }) (*StockEvent, error) {
 	var e StockEvent
 	var ts, recv int64
 	var qty, sec sql.NullInt64
-	if err := row.Scan(&e.Seq, &e.Type, &ts, &e.ProductID, &e.Merchant, &e.MerchantName, &e.Line, &e.Name, &e.SpecText, &e.URL, &e.Price,
+	if err := row.Scan(&e.Seq, &e.Type, &ts, &e.ProductID, &e.Merchant, &e.MerchantName, &e.Line, &e.Name, &e.SpecText, &e.URL, &e.Price, &e.OldPrice,
 		&qty, &sec, &e.InStock, &e.Matched, &e.MatchReason, &e.Picked, &e.PushStatus, &e.PushError, &recv); err != nil {
 		return nil, err
 	}
@@ -61,8 +63,8 @@ func (s *Store) InsertStockEvent(ctx context.Context, e *StockEvent) (bool, erro
 	if e.Received.IsZero() {
 		e.Received = time.Now()
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO stock_events(`+stockCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		e.Seq, e.Type, e.TS.Unix(), e.ProductID, e.Merchant, e.MerchantName, e.Line, e.Name, e.SpecText, e.URL, e.Price,
+	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO stock_events(`+stockCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		e.Seq, e.Type, e.TS.Unix(), e.ProductID, e.Merchant, e.MerchantName, e.Line, e.Name, e.SpecText, e.URL, e.Price, e.OldPrice,
 		e.StockQty, e.InStockSec, e.InStock, e.Matched, e.MatchReason, e.Picked, e.PushStatus, e.PushError, e.Received.Unix())
 	if err != nil {
 		return false, fmt.Errorf("写入库存事件失败: %w", err)

@@ -168,6 +168,8 @@ type StockRule struct {
 	PushSoldout bool `json:"push_soldout"`
 	// PushNew：规则涉及的商家（整家或其中几款）上架新套餐时推送。新建规则默认开启。
 	PushNew bool `json:"push_new"`
+	// PushPrice：规则涉及的套餐改价时推送（涨价、降价都会推）。默认关闭，避免频繁调价打扰。
+	PushPrice bool `json:"push_price"`
 }
 
 // MerchantIDs 返回规则涉及的商家：整家选中的，以及单独选中套餐所属的，去重。

@@ -537,7 +537,7 @@ func buildMaterial(start, end time.Time, items []*store.Item, events []*store.St
 		m.events += l.events
 	}
 	if len(lines) > 0 {
-		body.WriteString("【补货与新上架】（每行一个套餐：商家 套餐 配置 价格：期间变化，当前状态，最后变化时间 链接）\n")
+		body.WriteString("【补货、新上架与价格变动】（每行一个套餐：商家 套餐 配置 价格：期间变化，当前状态，最后变化时间 链接）\n")
 		if m.omitStocks > 0 {
 			fmt.Fprintf(&body, "（另有 %d 个产品的较早变化因篇幅省略）\n", m.omitStocks)
 		}
@@ -600,7 +600,7 @@ func buildMaterial(start, end time.Time, items []*store.Item, events []*store.St
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "时间范围：%s 至 %s（北京时间）\n", start.In(CST).Format("01-02 15:04"), end.In(CST).Format("01-02 15:04"))
-	fmt.Fprintf(&b, "共 %d 个套餐有补货动态、%d 篇文章", m.products, m.items-m.dupItems)
+	fmt.Fprintf(&b, "共 %d 个套餐有库存或价格动态、%d 篇文章", m.products, m.items-m.dupItems)
 	if m.dupItems > 0 {
 		fmt.Fprintf(&b, "（已合并 %d 篇同标题帖子）", m.dupItems)
 	}
@@ -641,7 +641,7 @@ type stockLine struct {
 	events int // 归并进这一行的事件数
 }
 
-// stockLines 把事件按产品归并：每个产品一行，记录补货次数、最后状态和时间；按最后变化排序，最新的在后。
+// stockLines 把事件按产品归并：每个产品一行，记录补货次数、最后状态、改价与时间；按最后变化排序，最新的在后。
 func stockLines(events []*store.StockEvent) []stockLine {
 	type agg struct {
 		e          *store.StockEvent
@@ -650,6 +650,7 @@ func stockLines(events []*store.StockEvent) []stockLine {
 		isNew      bool // 期间内新上架
 		isMerchant bool // 新商家（ProductID 为 merchant:ID）
 		newStock   bool // 新上架时有货
+		price      *store.StockEvent
 	}
 	order := []string{}
 	m := map[string]*agg{}
@@ -668,6 +669,14 @@ func stockLines(events []*store.StockEvent) []stockLine {
 		if e.Type == "new" {
 			// 新上架只记标记，不覆盖最后状态：之后若有补货 / 售罄，以那些为准。
 			g.isNew, g.newStock = true, e.InStock
+			if g.e == nil {
+				g.e = e
+			}
+			continue
+		}
+		if e.Type == "price" {
+			// 改价单独记：价格不是库存状态，多了它也不影响补货 / 售罄的判定。
+			g.price = e
 			if g.e == nil {
 				g.e = e
 			}
@@ -701,6 +710,12 @@ func stockLines(events []*store.StockEvent) []stockLine {
 			}
 		case g.e.Type == "new" && !g.newStock:
 			state = "暂无货"
+		case g.e.Type == "price":
+			// 改价事件不改变库存状态，这里只能沿用快照里的有货标记。
+			state = "暂无货"
+			if g.e.InStock {
+				state = "目前有货"
+			}
 		}
 		desc := joinNonEmpty(" ", g.e.SpecText, g.e.Price)
 		if desc != "" {
@@ -712,6 +727,11 @@ func stockLines(events []*store.StockEvent) []stockLine {
 			if g.restocks > 0 {
 				what += fmt.Sprintf("，补货 %d 次", g.restocks)
 			}
+		} else if g.e.Type == "price" {
+			what = "价格变动"
+		}
+		if g.price != nil {
+			what += "，价格 " + PriceDeltaText(g.price.OldPrice, g.price.Price)
 		}
 		out = append(out, stockLine{events: g.n, text: fmt.Sprintf("- %s %s%s：%s，%s，最后变化 %s %s",
 			g.e.MerchantName, g.e.Name, desc, what, state, g.e.TS.In(CST).Format("01-02 15:04"), g.e.URL)})

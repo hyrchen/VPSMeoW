@@ -55,6 +55,8 @@ type App struct {
 	status  map[string]*SourceStatus
 	wake    map[string]chan struct{}
 	catalog catalogState
+	// catalogMu 串行化全量刷新与关注商家快刷，避免两次刷新交错导致同一新上架被重复记录。
+	catalogMu sync.Mutex
 }
 
 func New(ctx context.Context, st *store.Store) (*App, error) {
@@ -86,6 +88,7 @@ func New(ctx context.Context, st *store.Store) (*App, error) {
 	a.status["stock"] = &SourceStatus{ID: "stock", Name: "StockPing"}
 	a.wake["stock"] = make(chan struct{}, 1)
 	a.wake["catalog"] = make(chan struct{}, 1)
+	a.wake["watched"] = make(chan struct{}, 1)
 	a.wake["digest"] = make(chan struct{}, 1)
 	a.wake["prune"] = make(chan struct{}, 1)
 	a.loadCatalog(ctx)
@@ -152,6 +155,7 @@ func (a *App) saveLocked(ctx context.Context, c *config.Config) error {
 	}
 	if !slices.Equal(old.EventMerchants(), c.EventMerchants()) {
 		a.Wake("stock")
+		a.Wake("watched")
 	}
 	if old.Digest.Enabled != c.Digest.Enabled || !slices.Equal(old.Digest.Times, c.Digest.Times) {
 		a.Wake("digest")
@@ -283,6 +287,7 @@ func (a *App) Run(ctx context.Context) {
 	}
 	wg.Go(func() { a.runStock(ctx) })
 	wg.Go(func() { a.runCatalog(ctx) })
+	wg.Go(func() { a.runWatched(ctx) })
 	wg.Go(func() { a.runDigest(ctx) })
 	wg.Go(func() { a.runHealth(ctx) })
 	wg.Go(func() { a.runPrune(ctx) })

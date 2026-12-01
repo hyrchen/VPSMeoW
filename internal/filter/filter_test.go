@@ -109,8 +109,13 @@ func TestMatchStock(t *testing.T) {
 	ev := source.StockEvent{Type: "restock", ID: "dmit:1", Merchant: "dmit", Product: source.Product{ID: "dmit:1", Merchant: "dmit"}}
 	soldout := ev
 	soldout.Type = "soldout"
+	price := ev
+	price.Type = "price"
 	r := func(enabled, soldout bool, merchants, products []string) config.StockRule {
 		return config.StockRule{ID: "x", Name: "规则", Enabled: enabled, Merchants: merchants, Products: products, PushSoldout: soldout}
+	}
+	priceRule := func(push bool, merchants []string) config.StockRule {
+		return config.StockRule{ID: "p", Name: "价格规则", Enabled: true, Merchants: merchants, PushPrice: push}
 	}
 	cases := []struct {
 		name    string
@@ -127,6 +132,9 @@ func TestMatchStock(t *testing.T) {
 		{"选中同商家其他套餐", []config.StockRule{r(true, false, nil, []string{"dmit:2"})}, ev, false, false},
 		{"售罄默认不推", []config.StockRule{r(true, false, nil, []string{"dmit:1"})}, soldout, false, true},
 		{"售罄开启后推送", []config.StockRule{r(true, true, nil, []string{"dmit:1"})}, soldout, true, true},
+		{"改价默认不推", []config.StockRule{priceRule(false, []string{"dmit"})}, price, false, false},
+		{"改价开启后推送", []config.StockRule{priceRule(true, []string{"dmit"})}, price, true, false},
+		{"改价不在规则内", []config.StockRule{priceRule(true, []string{"vmiss"})}, price, false, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

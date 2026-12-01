@@ -146,7 +146,19 @@ func (s *StockPing) Merchants(ctx context.Context) ([]Merchant, error) {
 
 // AllProducts 返回全部产品（含售罄）。全量约 2000 条，gzip 后约 70KB（Go 默认请求 gzip）。
 func (s *StockPing) AllProducts(ctx context.Context) ([]Product, error) {
-	body, err := get(ctx, s.Client, s.Base+"/v1/products", "application/json")
+	return s.Products(ctx, nil)
+}
+
+// Products 返回指定商家的产品（含售罄）；merchants 为空时返回全部。
+// 带商家过滤时响应只含这些商家的套餐，供关注商家的快刷使用（见 app.RefreshWatched）。
+func (s *StockPing) Products(ctx context.Context, merchants []string) ([]Product, error) {
+	endpoint := s.Base + "/v1/products"
+	if len(merchants) > 0 {
+		q := url.Values{}
+		q.Set("merchant", strings.Join(merchants, ","))
+		endpoint += "?" + q.Encode()
+	}
+	body, err := get(ctx, s.Client, endpoint, "application/json")
 	if err != nil {
 		return nil, fmt.Errorf("StockPing 产品列表请求失败: %w", err)
 	}

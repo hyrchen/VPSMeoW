@@ -479,7 +479,8 @@ func (s *Server) stockRuleSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rule := config.StockRule{
-		Name: strings.TrimSpace(r.FormValue("name")), Enabled: checked(r, "enabled"), PushSoldout: checked(r, "push_soldout"), PushNew: checked(r, "push_new"),
+		Name: strings.TrimSpace(r.FormValue("name")), Enabled: checked(r, "enabled"), PushSoldout: checked(r, "push_soldout"),
+		PushNew: checked(r, "push_new"), PushPrice: checked(r, "push_price"),
 		Merchants: slices.Compact(merchants), Products: products,
 	}
 	if len(rule.Merchants)+len(rule.Products) == 0 {

@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS stock_events (
   spec_text     TEXT NOT NULL DEFAULT '',
   url           TEXT NOT NULL DEFAULT '',
   price         TEXT NOT NULL DEFAULT '',
+  -- old_price：改价事件里的原价，其他事件为空。
+  old_price     TEXT NOT NULL DEFAULT '',
   stock_qty     INTEGER,
   in_stock_sec  INTEGER,
   in_stock      INTEGER NOT NULL DEFAULT 0,
@@ -75,6 +77,16 @@ CREATE INDEX IF NOT EXISTS idx_stock_received ON stock_events(received);
 CREATE TABLE IF NOT EXISTS sessions (
   token   TEXT PRIMARY KEY,
   expires INTEGER NOT NULL
+);
+-- product_prices：每个套餐最后一次观察到的价格，用于判断同一 SKU 是否改价。
+-- 金额、币种与计费周期都可解析时才有意义；缺失金额时只保留 text 作为展示。
+CREATE TABLE IF NOT EXISTS product_prices (
+  product_id TEXT PRIMARY KEY,
+  amount     REAL,
+  currency   TEXT NOT NULL DEFAULT '',
+  cycle      TEXT NOT NULL DEFAULT '',
+  text       TEXT NOT NULL DEFAULT '',
+  updated    INTEGER NOT NULL
 );
 `
 
@@ -100,7 +112,32 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("初始化表结构失败: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("升级表结构失败: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// migrate 为旧数据库补上新增的列：CREATE TABLE IF NOT EXISTS 不会修改已存在的表。
+func migrate(db *sql.DB) error {
+	return addColumnIfMissing(db, "stock_events", "old_price", "old_price TEXT NOT NULL DEFAULT ''")
+}
+
+// addColumnIfMissing 在列不存在时执行 ALTER TABLE。table、column 与 ddl 均为代码里的常量。
+func addColumnIfMissing(db *sql.DB, table, column, ddl string) error {
+	var name string
+	err := db.QueryRow(`SELECT name FROM pragma_table_info('`+table+`') WHERE name = ?`, column).Scan(&name)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("读取 %s 表结构失败: %w", table, err)
+	}
+	if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + ddl); err != nil {
+		return fmt.Errorf("为 %s 添加 %s 列失败: %w", table, column, err)
+	}
+	return nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }

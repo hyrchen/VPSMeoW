@@ -654,6 +654,8 @@ var funcs = template.FuncMap{
 	},
 	// lineLabel：部分商家的产品线只是内部编号（如 "28"、"pr"），对人无意义，不展示。
 	"lineLabel": lineLabel,
+	// priceDelta：把改价事件的原价与新价拼成“¥198/月 → ¥168/月（-15%）”。
+	"priceDelta": app.PriceDeltaText,
 	// dict 构造模板参数：dict "K1" v1 "K2" v2。
 	"dict": func(kv ...any) map[string]any {
 		m := make(map[string]any, len(kv)/2)
