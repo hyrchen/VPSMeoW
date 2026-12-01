@@ -55,7 +55,7 @@
       <div class="grid gap-5 border-t pt-5">
         {{template "switch-field" (dict "Name" "exchange_enabled" "Label" "监控 DataWave 交易所" "Desc" "交易所的二手挂单会作为“DataWave 交易所”这家商家出现在补货规则里：新挂单算新上架，挂单改价算价格变动，卖出后自动从目录移除。" "On" $cfg.Stock.Exchange.Enabled "Default" (defaults).Stock.Exchange.Enabled)}}
         <div class="grid gap-5 sm:grid-cols-2">
-          <div class="field"><label for="st-dw-token">交易所令牌</label><input type="password" id="st-dw-token" name="exchange_token" value="{{$cfg.Stock.Exchange.Token}}" placeholder="Cookie 里的 DataWave_token" autocomplete="off"><p>登录 datawave.sh 后从浏览器 Cookie 复制 DataWave_token。持续轮询会自动续期，服务停超过闲置时限后需要在浏览器重新获取。</p></div>
+          <div class="field"><label for="st-dw-token">交易所令牌</label><input type="password" id="st-dw-token" name="exchange_token" placeholder="{{if $cfg.Stock.Exchange.Token}}已加密保存，留空不修改{{else}}Cookie 里的 DataWave_token{{end}}" autocomplete="off"><p>登录 datawave.sh 后从浏览器 Cookie 复制 DataWave_token。持续轮询会自动续期，服务停超过闲置时限后需要在浏览器重新获取。</p></div>
           <div class="field"><label for="st-dw-interval">刷新间隔（秒）</label><input type="number" id="st-dw-interval" name="exchange_interval" min="60" max="3600" value="{{$cfg.Stock.Exchange.IntervalSec}}" data-default="{{(defaults).Stock.Exchange.IntervalSec}}"><p>默认 {{(defaults).Stock.Exchange.IntervalSec}} 秒。挂单变化不频繁，一般 3 分钟足够。</p></div>
         </div>
       </div>

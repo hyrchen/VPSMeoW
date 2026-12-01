@@ -27,6 +27,7 @@ func newTestAppAt(t *testing.T, path string) (*App, *meowStub) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.inlinePush = true
 	m := &meowStub{}
 	srv := httptest.NewServer(http.HandlerFunc(m.handler))
 	t.Cleanup(srv.Close)
@@ -118,20 +119,42 @@ func TestExchangeListingsShareStockPipeline(t *testing.T) {
 		t.Errorf("应同时推送新挂单与改价: %v", got)
 	}
 
-	// 卖出的挂单从目录移除，不产生事件。
+	// 挂单被买走或撤单 = 售罄：记一条售罄并移出目录。规则没开“售罄也推送”时只记录不推送，
+	// 但仍属“规则涉及”，不会落到“规则外”。
 	listings = slices.Delete(listings, 0, 1)
 	if err := a.RefreshExchange(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.sent()) != 2 {
-		t.Errorf("下架不应推送: %v", m.sent())
+		t.Errorf("未开售罄推送时不应推送: %v", m.sent())
 	}
 	prods := a.Products(exchangeMerchant)
 	if len(prods) != 1 || prods[0].ID != "dw-exchange:1539" {
 		t.Fatalf("卖出的挂单应移出目录: %+v", prods)
 	}
+	sold, _, err := a.Store.ListStockEvents(ctx, store.StockQuery{View: "unpushed", Type: "soldout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sold) != 1 || sold[0].ProductID != "dw-exchange:1538" || !sold[0].Matched || sold[0].PushStatus != store.PushNone {
+		t.Fatalf("卖出应记为规则涉及、未推送的售罄: %+v", sold)
+	}
 
-	// 事件进的是同一套补货历史与推送状态。
+	// 开启“售罄也推送”后，再有挂单卖出就推送 🔴 售罄。
+	cfg = a.Config().Clone()
+	cfg.StockRules[0].PushSoldout = true
+	if err := a.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	listings = nil
+	if err := a.RefreshExchange(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.sent(); len(got) != 3 || got[2] != "🔴 DataWave 交易所 售罄｜TW STD 1T" {
+		t.Fatalf("售罄推送 = %v", got)
+	}
+
+	// 所有事件进的是同一套补货历史。
 	events, _, err := a.Store.ListStockEvents(ctx, store.StockQuery{View: "all"})
 	if err != nil {
 		t.Fatal(err)
@@ -140,13 +163,10 @@ func TestExchangeListingsShareStockPipeline(t *testing.T) {
 	for _, e := range events {
 		if e.Merchant == exchangeMerchant {
 			types = append(types, e.Type)
-			if e.PushStatus != store.PushSent {
-				t.Errorf("推送成功的记录状态 = %s", e.PushStatus)
-			}
 		}
 	}
 	slices.Sort(types)
-	if !slices.Equal(types, []string{"new", "price"}) {
+	if !slices.Equal(types, []string{"new", "price", "soldout", "soldout"}) {
 		t.Errorf("交易所事件 = %v", types)
 	}
 }

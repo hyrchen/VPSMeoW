@@ -97,10 +97,11 @@ func (s *Store) PendingStockEvents(ctx context.Context) ([]*StockEvent, error) {
 	return s.queryStock(ctx, `SELECT `+stockCols+` FROM stock_events WHERE push_status = ? ORDER BY seq`, PushPending)
 }
 
-// LastStockPush 返回某产品最近一次成功推送补货的时间，用于冷却判断。
+// LastStockPush 返回某产品最近一次已推送或排队待推送的补货时间，用于冷却判断。
+// 推送是异步的，上一条补货可能还在 pending：也要算进冷却，否则冷却期内会连发两条。
 func (s *Store) LastStockPush(ctx context.Context, productID string) (time.Time, error) {
 	var ts sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT MAX(ts) FROM stock_events WHERE product_id = ? AND type = 'restock' AND push_status = 'sent'`, productID).Scan(&ts)
+	err := s.db.QueryRowContext(ctx, `SELECT MAX(ts) FROM stock_events WHERE product_id = ? AND type = 'restock' AND push_status IN ('sent', 'pending')`, productID).Scan(&ts)
 	if err != nil || !ts.Valid {
 		return time.Time{}, err
 	}

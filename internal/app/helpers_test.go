@@ -60,6 +60,7 @@ func newTestApp(t *testing.T) (*App, *meowStub) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.inlinePush = true // 测试里同步推送，写完事件即可断言推送结果
 	m := &meowStub{}
 	srv := httptest.NewServer(http.HandlerFunc(m.handler))
 	t.Cleanup(srv.Close)

@@ -76,20 +76,14 @@ func TestDataWaveBlocked(t *testing.T) {
 	}
 }
 
-// 挂单超过一页时按 pageNum 翻完，避免只监控前 100 条。
+// 挂单超过一页时按 pageNum 翻完（不再有 5 页上限）。
 func TestDataWavePagination(t *testing.T) {
+	const total = 750 // 超过旧版 5 页 × 100 条的上限
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		page := r.URL.Query().Get("pageNum")
-		rows := make([]map[string]any, 0, dataWavePageSize)
-		total, n := 150, dataWavePageSize
-		if page == "2" {
-			n = total - dataWavePageSize
-		}
-		for i := 0; i < n; i++ {
-			id := i + 1
-			if page == "2" {
-				id += dataWavePageSize
-			}
+		var page int
+		fmt.Sscan(r.URL.Query().Get("pageNum"), &page)
+		rows := []map[string]any{}
+		for id := (page-1)*dataWavePageSize + 1; id <= min(page*dataWavePageSize, total); id++ {
 			rows = append(rows, map[string]any{"id": id, "price": float64(id), "instanceName": fmt.Sprintf("P%d", id)})
 		}
 		json.NewEncoder(w).Encode(map[string]any{"total": total, "rows": rows})
@@ -100,7 +94,28 @@ func TestDataWavePagination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 150 || list[149].ID != 150 {
+	if len(list) != total || list[total-1].ID != total {
 		t.Fatalf("翻页结果 = %d 条，最后 %+v", len(list), list[len(list)-1])
+	}
+}
+
+// 没取全（翻页期间列表变化导致少拿）时必须报错：调用方会把没出现的挂单当成售罄，宁可这轮不更新。
+func TestDataWaveIncompleteIsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// total 说 150 条，但第 2 页只返回 10 条（例如中途有挂单被买走、整体前移）。
+		rows := []map[string]any{}
+		start, n := 1, dataWavePageSize
+		if r.URL.Query().Get("pageNum") == "2" {
+			start, n = 141, 10
+		}
+		for i := 0; i < n; i++ {
+			rows = append(rows, map[string]any{"id": start + i})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"total": 150, "rows": rows})
+	}))
+	t.Cleanup(srv.Close)
+	d := &DataWave{Base: srv.URL, Client: srv.Client()}
+	if _, err := d.Listings(context.Background(), "tok"); err == nil || !strings.Contains(err.Error(), "没取全") {
+		t.Fatalf("没取全应报错: %v", err)
 	}
 }

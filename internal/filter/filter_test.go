@@ -117,29 +117,31 @@ func TestMatchStock(t *testing.T) {
 	priceRule := func(push bool, merchants []string) config.StockRule {
 		return config.StockRule{ID: "p", Name: "价格规则", Enabled: true, Merchants: merchants, PushPrice: push}
 	}
+	// matched：规则是否覆盖（决定“规则涉及 / 规则外”）；push：是否推送。两者分开判断。
 	cases := []struct {
 		name    string
 		rules   []config.StockRule
 		ev      source.StockEvent
 		matched bool
+		push    bool
 		picked  bool
 	}{
-		{"没有规则不推送", nil, ev, false, false},
-		{"整家规则", []config.StockRule{r(true, false, []string{"dmit"}, nil)}, ev, true, false},
-		{"停用的规则不生效", []config.StockRule{r(false, false, []string{"dmit"}, nil)}, ev, false, false},
-		{"其他商家", []config.StockRule{r(true, false, []string{"vmiss"}, nil)}, ev, false, false},
-		{"选中该套餐", []config.StockRule{r(true, false, nil, []string{"dmit:1"})}, ev, true, true},
-		{"选中同商家其他套餐", []config.StockRule{r(true, false, nil, []string{"dmit:2"})}, ev, false, false},
-		{"售罄默认不推", []config.StockRule{r(true, false, nil, []string{"dmit:1"})}, soldout, false, true},
-		{"售罄开启后推送", []config.StockRule{r(true, true, nil, []string{"dmit:1"})}, soldout, true, true},
-		{"改价默认不推", []config.StockRule{priceRule(false, []string{"dmit"})}, price, false, false},
-		{"改价开启后推送", []config.StockRule{priceRule(true, []string{"dmit"})}, price, true, false},
-		{"改价不在规则内", []config.StockRule{priceRule(true, []string{"vmiss"})}, price, false, false},
+		{"没有规则不推送", nil, ev, false, false, false},
+		{"整家规则", []config.StockRule{r(true, false, []string{"dmit"}, nil)}, ev, true, true, false},
+		{"停用的规则不生效", []config.StockRule{r(false, false, []string{"dmit"}, nil)}, ev, false, false, false},
+		{"其他商家", []config.StockRule{r(true, false, []string{"vmiss"}, nil)}, ev, false, false, false},
+		{"选中该套餐", []config.StockRule{r(true, false, nil, []string{"dmit:1"})}, ev, true, true, true},
+		{"选中同商家其他套餐", []config.StockRule{r(true, false, nil, []string{"dmit:2"})}, ev, false, false, false},
+		{"售罄默认不推但仍属规则涉及", []config.StockRule{r(true, false, nil, []string{"dmit:1"})}, soldout, true, false, true},
+		{"售罄开启后推送", []config.StockRule{r(true, true, nil, []string{"dmit:1"})}, soldout, true, true, true},
+		{"改价默认不推但仍属规则涉及", []config.StockRule{priceRule(false, []string{"dmit"})}, price, true, false, false},
+		{"改价开启后推送", []config.StockRule{priceRule(true, []string{"dmit"})}, price, true, true, false},
+		{"改价不在规则内", []config.StockRule{priceRule(true, []string{"vmiss"})}, price, false, false, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if m := MatchStock(c.ev, c.rules); m.Matched != c.matched || m.Picked != c.picked {
-				t.Errorf("得到 %+v，期望 matched=%v picked=%v", m, c.matched, c.picked)
+			if m := MatchStock(c.ev, c.rules); m.Matched != c.matched || m.Push != c.push || m.Picked != c.picked {
+				t.Errorf("得到 %+v，期望 matched=%v push=%v picked=%v", m, c.matched, c.push, c.picked)
 			}
 		})
 	}

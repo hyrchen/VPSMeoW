@@ -193,17 +193,19 @@ func Describe(reason string) string {
 
 // StockMatch 为一条补货事件的匹配结果。
 type StockMatch struct {
+	// Matched：有启用的规则覆盖这款套餐。历史里据此区分“规则涉及”与“规则外”。
 	Matched bool
+	// Push：覆盖它的规则要求推送这类事件。售罄、改价需要对应开关，补货与新上架默认推送。
+	Push bool
 	// Picked：有启用的规则单独选中了这款套餐（不是整家选中）。这类推送不和同商家其他套餐合并。
 	Picked bool
 	// Reason 为覆盖该套餐的启用规则名，售罄 / 改价不推送时附注原因。
 	Reason string
 }
 
-// MatchStock 用启用的补货规则判断事件是否推送：任一规则覆盖该套餐即命中，
-// 售罄事件只在覆盖它的规则里有一条开启“售罄也推送”时才推送；
-// 改价事件（type=price）同样只在有一条规则开启“价格变动也推送”时才推送。
-// 未开启对应开关时仍然命中：事件照常记入历史，只是不推送。
+// MatchStock 用启用的补货规则判断事件：任一规则覆盖该套餐即为命中（记入“规则涉及”）；
+// 是否推送另算——售罄只在覆盖它的规则里有一条开启“售罄也推送”时推送，
+// 改价（type=price）只在有一条规则开启“价格变动也推送”时推送。
 func MatchStock(e source.StockEvent, rules []config.StockRule) StockMatch {
 	var m StockMatch
 	var names []string
@@ -221,15 +223,15 @@ func MatchStock(e source.StockEvent, rules []config.StockRule) StockMatch {
 		m.Reason = "不在任何规则内"
 		return m
 	}
-	m.Reason = strings.Join(names, "、")
-	if e.Type == "soldout" && !soldoutOK {
-		m.Reason += "（售罄不推送）"
-		return m
-	}
-	if e.Type == "price" && !priceOK {
-		m.Reason += "（价格变动不推送）"
-		return m
-	}
 	m.Matched = true
+	m.Reason = strings.Join(names, "、")
+	switch {
+	case e.Type == "soldout" && !soldoutOK:
+		m.Reason += "（售罄不推送）"
+	case e.Type == "price" && !priceOK:
+		m.Reason += "（价格变动不推送）"
+	default:
+		m.Push = true
+	}
 	return m
 }

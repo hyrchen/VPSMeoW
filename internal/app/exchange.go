@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/hyrchen/VPSMeoW/internal/config"
+	"github.com/hyrchen/VPSMeoW/internal/filter"
 	"github.com/hyrchen/VPSMeoW/internal/source"
+	"github.com/hyrchen/VPSMeoW/internal/store"
 )
 
 // DataWave 交易所监控：挂单在目录里就是“DataWave 交易所”这家商家的套餐，
@@ -30,9 +32,6 @@ const (
 // runExchange 按设置的间隔轮询交易所；关闭时把这家的挂单从目录里摘掉。
 func (a *App) runExchange(ctx context.Context) {
 	for {
-		// 交易所轮询顺带补推失败的事件：只盯交易所、没有 StockPing 规则时，
-		// 补货轮询不会运行，这些待推送的事件否则永远等不到重试。
-		a.retryPendingStock(ctx)
 		cfg := a.Config().Stock.Exchange
 		if !cfg.Enabled {
 			// 与目录刷新互斥：否则正在进行的全量刷新可能把刚摘掉的挂单又保留回来。
@@ -73,6 +72,7 @@ func (a *App) RefreshExchange(ctx context.Context) error {
 	// 否则当前所有在售挂单都会当成“新上架”一次性推出去。
 	seed := !catalogHasMerchant(prev, exchangeMerchant)
 	added := addedProducts(prev, products)
+	gone := goneProducts(a.Products(exchangeMerchant), products)
 	before := len(a.Products(exchangeMerchant))
 	a.catalog.replaceMerchant(exchangeMerchantNode(cfg, products), products)
 	if seed {
@@ -80,6 +80,7 @@ func (a *App) RefreshExchange(ctx context.Context) error {
 	} else {
 		a.recordNewListings(ctx, cfg, added)
 		a.recordPriceChanges(ctx, products)
+		a.recordSoldListings(ctx, cfg, gone)
 	}
 	if len(added) > 0 || before != len(products) {
 		a.persistCatalog(ctx)
@@ -92,6 +93,44 @@ func (a *App) RefreshExchange(ctx context.Context) error {
 		s.LastTotal, s.LastNew = len(products), newCount
 	})
 	return nil
+}
+
+// goneProducts 返回上一轮还在、这一轮消失的挂单（被买走或卖家撤单）。
+func goneProducts(prev, cur []source.Product) []source.Product {
+	now := make(map[string]bool, len(cur))
+	for _, p := range cur {
+		now[p.ID] = true
+	}
+	var out []source.Product
+	for _, p := range prev {
+		if !now[p.ID] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// recordSoldListings 把消失的挂单记为售罄。接口只返回在售列表，买走与撤单无法区分，统一按售罄处理；
+// 是否推送和普通套餐一样看规则里的“售罄也推送”。挂单 ID 不复用，同一条不会重复记录。
+func (a *App) recordSoldListings(ctx context.Context, cfg *config.Config, gone []source.Product) {
+	pushes := 0
+	for _, p := range gone {
+		m := filter.MatchStock(source.StockEvent{Type: "soldout", ID: p.ID, Merchant: p.Merchant, Product: p}, cfg.StockRules)
+		rec := &store.StockEvent{
+			Type: "soldout", ProductID: p.ID, Merchant: p.Merchant, MerchantName: exchangeName,
+			Line: p.Line, Name: p.Name, SpecText: p.SpecText, URL: p.URL, Price: p.PriceText(),
+			Matched: m.Matched, MatchReason: m.Reason, Picked: m.Picked,
+		}
+		if a.insertLocalEvent(ctx, cfg, rec, m.Push) {
+			pushes++
+		}
+	}
+	if len(gone) > 0 {
+		a.Log("info", "stock", fmt.Sprintf("交易所有 %d 条挂单已售出或撤单", len(gone)))
+	}
+	if pushes > 0 {
+		a.requestPush(ctx)
+	}
 }
 
 // catalogHasMerchant 判断目录里是否已有这家商家。

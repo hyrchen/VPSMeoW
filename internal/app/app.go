@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/hyrchen/VPSMeoW/internal/ai"
 	"github.com/hyrchen/VPSMeoW/internal/config"
 	"github.com/hyrchen/VPSMeoW/internal/notify"
+	"github.com/hyrchen/VPSMeoW/internal/secret"
 	"github.com/hyrchen/VPSMeoW/internal/source"
 	"github.com/hyrchen/VPSMeoW/internal/store"
 )
@@ -58,11 +60,22 @@ type App struct {
 	catalog catalogState
 	// catalogMu 串行化全量刷新与关注商家快刷，避免两次刷新交错导致同一新上架被重复记录。
 	catalogMu sync.Mutex
-	// retryMu 串行化待推送事件的补推，补货轮询与交易所轮询都会触发。
-	retryMu sync.Mutex
+	// pushMu 保证补货类推送同一时间只有一处在发，避免同一条待推送事件被重复发送。
+	pushMu sync.Mutex
+	// inlinePush 让写入事件后立即同步推送（仅测试使用，便于断言）；生产环境由推送协程异步发送。
+	inlinePush bool
+	// secrets 加解密配置里的 AI Key 与交易所令牌，密钥在数据目录的 secret.key。
+	secrets *secret.Box
 }
 
+// secretKeyFile 为数据目录里的加密密钥文件名。
+const secretKeyFile = "secret.key"
+
 func New(ctx context.Context, st *store.Store) (*App, error) {
+	box, err := secret.LoadOrCreate(filepath.Join(st.Dir(), secretKeyFile))
+	if err != nil {
+		return nil, err
+	}
 	raw, _, err := st.Get(ctx, configKey)
 	if err != nil {
 		return nil, err
@@ -70,6 +83,14 @@ func New(ctx context.Context, st *store.Store) (*App, error) {
 	cfg, err := config.Parse([]byte(raw))
 	if err != nil {
 		return nil, fmt.Errorf("已保存的配置无效: %w", err)
+	}
+	// 解密敏感字段；旧版保存的是明文，解密时原样返回，下面会立即加密回写。
+	plainBefore := hasPlainSecrets(cfg)
+	if err := openSecrets(box, cfg); err != nil {
+		// 密钥丢失或被换掉：清空这些字段让用户重新填写，而不是让整个服务起不来。
+		slog.Warn("敏感配置解密失败，已清空 AI Key 与交易所令牌，请重新填写", "err", err)
+		cfg.AI.APIKey, cfg.Stock.Exchange.Token = "", ""
+		cfg.Stock.Exchange.Enabled = false
 	}
 	// 不设置全局 Timeout：长轮询与普通请求分别用 context 控制超时。
 	client := &http.Client{}
@@ -84,6 +105,7 @@ func New(ctx context.Context, st *store.Store) (*App, error) {
 		cfg:       cfg,
 		status:    map[string]*SourceStatus{},
 		wake:      map[string]chan struct{}{},
+		secrets:   box,
 	}
 	for _, f := range source.Feeds {
 		a.status[f.ID] = &SourceStatus{ID: f.ID, Name: f.Name}
@@ -95,10 +117,53 @@ func New(ctx context.Context, st *store.Store) (*App, error) {
 	a.wake["exchange"] = make(chan struct{}, 1)
 	a.wake["catalog"] = make(chan struct{}, 1)
 	a.wake["watched"] = make(chan struct{}, 1)
+	a.wake["push"] = make(chan struct{}, 1)
 	a.wake["digest"] = make(chan struct{}, 1)
 	a.wake["prune"] = make(chan struct{}, 1)
 	a.loadCatalog(ctx)
+	// 旧版明文：立即按新格式加密回写，之后数据库里不再有明文。
+	if plainBefore {
+		if err := a.SaveConfig(ctx, cfg.Clone()); err != nil {
+			return nil, fmt.Errorf("加密保存敏感配置失败: %w", err)
+		}
+		slog.Info("已将 AI Key 与交易所令牌改为加密保存")
+	}
 	return a, nil
+}
+
+// hasPlainSecrets 表示配置里有尚未加密的敏感字段（旧版数据）。
+func hasPlainSecrets(c *config.Config) bool {
+	for _, s := range []string{c.AI.APIKey, c.Stock.Exchange.Token} {
+		if s != "" && !secret.IsSealed(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// openSecrets 就地解密配置里的敏感字段。
+func openSecrets(box *secret.Box, c *config.Config) error {
+	for _, p := range []*string{&c.AI.APIKey, &c.Stock.Exchange.Token} {
+		v, err := box.Open(*p)
+		if err != nil {
+			return err
+		}
+		*p = v
+	}
+	return nil
+}
+
+// sealedJSON 返回敏感字段加密后的配置 JSON；内存里的配置始终是明文，只有落盘时加密。
+func (a *App) sealedJSON(c *config.Config) (string, error) {
+	cp := c.Clone()
+	for _, p := range []*string{&cp.AI.APIKey, &cp.Stock.Exchange.Token} {
+		v, err := a.secrets.Seal(*p)
+		if err != nil {
+			return "", err
+		}
+		*p = v
+	}
+	return jsonMarshal(cp)
 }
 
 // Config 返回当前配置快照，调用方不得修改。
@@ -143,7 +208,7 @@ func (a *App) saveLocked(ctx context.Context, c *config.Config) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	data, err := jsonMarshal(c)
+	data, err := a.sealedJSON(c)
 	if err != nil {
 		return err
 	}
@@ -295,6 +360,7 @@ func (a *App) Run(ctx context.Context) {
 		wg.Go(func() { a.runFeed(ctx, f) })
 	}
 	wg.Go(func() { a.runStock(ctx) })
+	wg.Go(func() { a.runStockPush(ctx) })
 	wg.Go(func() { a.runExchange(ctx) })
 	wg.Go(func() { a.runCatalog(ctx) })
 	wg.Go(func() { a.runWatched(ctx) })

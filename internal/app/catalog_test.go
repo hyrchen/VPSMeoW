@@ -101,7 +101,7 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 		t.Fatalf("推送失败的新上架应待重试: %+v", pending)
 	}
 	m.setFail(false)
-	a.retryPendingStock(ctx)
+	a.deliverPending(ctx)
 	if got := m.sent(); len(got) != 3 || got[2] != "🆕 DMIT 新上架｜SJC" {
 		t.Errorf("重试后推送 = %v", got)
 	}

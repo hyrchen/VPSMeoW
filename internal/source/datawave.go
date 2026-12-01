@@ -58,22 +58,42 @@ func NewDataWave(c *http.Client) *DataWave {
 	return &DataWave{Base: DataWaveBase, Client: c}
 }
 
+// dataWaveMaxPages 是单轮最多翻的页数，只防接口异常导致死循环：100 页 × 100 条，远超实际挂单量。
+const dataWaveMaxPages = 100
+
 // Listings 返回全部在售挂单（status=0）。令牌失效时返回可直接展示给用户的错误。
+//
+// 调用方会把“这次没出现的挂单”判为已售出，所以必须拿全：翻页途中失败、或翻完数量与
+// total 对不上（翻页期间挂单增减导致错位），都返回错误，宁可这轮不更新，也不能误报售罄。
 func (d *DataWave) Listings(ctx context.Context, token string) ([]DataWaveListing, error) {
 	base := d.Base
 	if base == "" {
 		base = DataWaveBase
 	}
 	var out []DataWaveListing
-	for page := 1; page <= 5; page++ {
-		items, total, err := d.page(ctx, base, token, page)
+	seen := map[int64]bool{}
+	total := 0
+	for page := 1; ; page++ {
+		if page > dataWaveMaxPages {
+			return nil, fmt.Errorf("DataWave 交易所挂单超过 %d 页，已停止翻页", dataWaveMaxPages)
+		}
+		items, t, err := d.page(ctx, base, token, page)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, items...)
-		if len(out) >= total || len(items) < dataWavePageSize {
+		total = t
+		for _, it := range items {
+			if !seen[it.ID] { // 翻页期间有新挂单时同一条可能出现在两页，按 ID 去重
+				seen[it.ID] = true
+				out = append(out, it)
+			}
+		}
+		if len(items) < dataWavePageSize || page*dataWavePageSize >= total {
 			break
 		}
+	}
+	if len(out) < total {
+		return nil, fmt.Errorf("DataWave 交易所挂单没取全（%d/%d），翻页期间列表有变化，下一轮重试", len(out), total)
 	}
 	return out, nil
 }

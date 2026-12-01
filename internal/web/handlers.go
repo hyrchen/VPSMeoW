@@ -832,9 +832,9 @@ func applySettings(cfg *config.Config, section string, r *http.Request) error {
 		cfg.Stock.StaleMin = pi("stale_min")
 		cfg.Stock.KeepDays = pi("keep_days")
 		cfg.Stock.Exchange.Enabled = checked(r, "exchange_enabled")
-		// 令牌与间隔只在表单确实提交时覆盖：只改别的开关的部分提交不应清掉已保存的令牌。
-		if r.Form.Has("exchange_token") {
-			cfg.Stock.Exchange.Token = strings.TrimSpace(r.FormValue("exchange_token"))
+		// 令牌和 AI Key 一样不回显到页面：留空表示保持已保存的令牌不变。
+		if t := strings.TrimSpace(r.FormValue("exchange_token")); t != "" {
+			cfg.Stock.Exchange.Token = t
 		}
 		if r.Form.Has("exchange_interval") {
 			cfg.Stock.Exchange.IntervalSec = pi("exchange_interval")

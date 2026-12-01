@@ -107,7 +107,7 @@ func (a *App) recordPriceChanges(ctx context.Context, products []source.Product)
 	if len(changes) == 0 {
 		return
 	}
-	var toPush []*store.StockEvent
+	pushes := 0
 	for _, c := range changes {
 		p := c.product
 		m := filter.MatchStock(source.StockEvent{Type: "price", ID: p.ID, Merchant: p.Merchant, Product: p}, cfg.StockRules)
@@ -117,12 +117,14 @@ func (a *App) recordPriceChanges(ctx context.Context, products []source.Product)
 			Price: c.cur.Text, OldPrice: c.old.Text, InStock: p.InStock,
 			Matched: m.Matched, MatchReason: m.Reason, Picked: m.Picked,
 		}
-		if a.insertLocalEvent(ctx, cfg, rec, m.Matched) {
-			toPush = append(toPush, rec)
+		if a.insertLocalEvent(ctx, cfg, rec, m.Push) {
+			pushes++
 		}
 		a.Log("info", "stock", fmt.Sprintf("价格变化：%s %s，%s → %s", rec.MerchantName, rec.Name, rec.OldPrice, rec.Price))
 	}
-	a.pushStockBatch(ctx, toPush)
+	if pushes > 0 {
+		a.requestPush(ctx)
+	}
 }
 
 // seedPrices 只把当前价格写成基线，不产生改价事件（首次接入交易所时建立基线用）。

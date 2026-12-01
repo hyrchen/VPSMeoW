@@ -308,7 +308,7 @@ func (a *App) recordNewListings(ctx context.Context, cfg *config.Config, added [
 	if len(merchants) == 0 {
 		return
 	}
-	var toPush []*store.StockEvent
+	pushes := 0
 	n := 0
 	for _, p := range added {
 		if !slices.Contains(merchants, p.Merchant) {
@@ -320,14 +320,16 @@ func (a *App) recordNewListings(ctx context.Context, cfg *config.Config, added [
 			StockQty: p.StockQty, InStock: p.InStock, Matched: true, MatchReason: strings.Join(ruleOf[p.Merchant], "、"),
 		}
 		if a.insertLocalEvent(ctx, cfg, rec, true) {
-			toPush = append(toPush, rec)
+			pushes++
 		}
 		n++
 	}
 	if n > 0 {
 		a.Log("info", "stock", fmt.Sprintf("发现新上架套餐 %d 个", n))
 	}
-	a.pushStockBatch(ctx, toPush)
+	if pushes > 0 {
+		a.requestPush(ctx)
+	}
 }
 
 // recordNewProducts 处理全量目录刷新时的两类新增，都记入补货历史，需要推送的走补货推送队列
@@ -357,7 +359,7 @@ func (a *App) recordNewProducts(ctx context.Context, prev, next *Catalog) {
 	a.recordNewListings(ctx, cfg, addedProducts(prev, next.Products))
 
 	// 新商家：不依赖补货规则，按补货设置里的“有新商家时推送”决定是否推送；关闭时照样记录。
-	var toPush []*store.StockEvent
+	pushes := 0
 	for _, m := range newMerchants(prev, next) {
 		count, inStock := 0, 0
 		for _, p := range next.Products {
@@ -374,11 +376,13 @@ func (a *App) recordNewProducts(ctx context.Context, prev, next *Catalog) {
 			InStock: inStock > 0, Matched: true, MatchReason: "新商家",
 		}
 		if a.insertLocalEvent(ctx, cfg, rec, cfg.Stock.NotifyNewMerchants) {
-			toPush = append(toPush, rec)
+			pushes++
 		}
 		a.Log("info", "stock", "发现新商家："+nameOf(m.ID, m.Name))
 	}
-	a.pushStockBatch(ctx, toPush)
+	if pushes > 0 {
+		a.requestPush(ctx)
+	}
 }
 
 // newMerchants 返回 next 里新出现的商家（保持目录顺序）。

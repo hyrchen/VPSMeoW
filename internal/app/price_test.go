@@ -99,7 +99,8 @@ func TestPriceChangeRecordsAndPushes(t *testing.T) {
 	if events[0].OldPrice != "¥100/月" || events[0].Price != "¥90/月" || events[0].PushStatus != store.PushNone {
 		t.Errorf("改价记录字段 = %+v", events[0])
 	}
-	if events[0].Matched || !strings.Contains(events[0].MatchReason, "价格变动不推送") {
+	// 规则覆盖了这款套餐，只是没开价格推送：应属“规则涉及”（matched=1），而不是“规则外”。
+	if !events[0].Matched || !strings.Contains(events[0].MatchReason, "价格变动不推送") {
 		t.Errorf("未开启开关时应命中但标注不推送: %+v", events[0])
 	}
 

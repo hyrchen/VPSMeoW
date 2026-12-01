@@ -15,7 +15,8 @@ import (
 )
 
 type Store struct {
-	db *sql.DB
+	db  *sql.DB
+	dir string
 }
 
 const schema = `
@@ -116,12 +117,23 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("升级表结构失败: %w", err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, dir: filepath.Dir(path)}, nil
 }
+
+// Dir 返回数据库所在的数据目录，加密密钥等附属文件放在这里。
+func (s *Store) Dir() string { return s.dir }
 
 // migrate 为旧数据库补上新增的列：CREATE TABLE IF NOT EXISTS 不会修改已存在的表。
 func migrate(db *sql.DB) error {
-	return addColumnIfMissing(db, "stock_events", "old_price", "old_price TEXT NOT NULL DEFAULT ''")
+	if err := addColumnIfMissing(db, "stock_events", "old_price", "old_price TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	// 旧版把“规则覆盖但开关没开所以不推送”的售罄 / 改价记成 matched=0，在历史里落进了“规则外”。
+	// 现在“是否覆盖”与“是否推送”分开，按原因里的标记修正这些旧记录；幂等，可重复执行。
+	if _, err := db.Exec(`UPDATE stock_events SET matched = 1 WHERE matched = 0 AND (match_reason LIKE '%（售罄不推送）' OR match_reason LIKE '%（价格变动不推送）')`); err != nil {
+		return fmt.Errorf("修正补货历史分类失败: %w", err)
+	}
+	return nil
 }
 
 // addColumnIfMissing 在列不存在时执行 ALTER TABLE。table、column 与 ddl 均为代码里的常量。

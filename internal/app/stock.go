@@ -54,8 +54,6 @@ func (a *App) runStock(ctx context.Context) {
 // PollStock 执行一次（长）轮询。游标保存在 kv 中，重启后从断点续传。
 // 长轮询期间订阅发生变化时会被立即打断，用新的商家集合重新请求。
 func (a *App) PollStock(ctx context.Context, wait int) error {
-	a.retryPendingStock(ctx)
-
 	// 先清掉已有的唤醒信号：下面读到的就是最新配置，旧信号不应再打断本轮请求。
 	select {
 	case <-a.wake["stock"]:
@@ -109,28 +107,30 @@ func (a *App) PollStock(ctx context.Context, wait int) error {
 	return nil
 }
 
-// processStockEvents 记录一批事件并推送其中需要推送的。按 seq 幂等，重复处理不会重复推送。
+// processStockEvents 记录一批事件，需要推送的标成 pending 后交给推送协程。按 seq 幂等，重复处理不会重复推送。
 func (a *App) processStockEvents(ctx context.Context, events []source.StockEvent) error {
 	cfg := a.Config()
-	var toPush []*store.StockEvent
 	queued := map[string]bool{} // 本批已排队推送补货的产品，用于批内冷却
+	pushes := 0
 	for _, e := range events {
 		if ctx.Err() != nil {
 			return nil
 		}
-		rec, err := a.handleStockEvent(ctx, cfg, e, queued)
+		push, err := a.handleStockEvent(ctx, cfg, e, queued)
 		if err != nil {
 			return err
 		}
-		if rec != nil {
-			toPush = append(toPush, rec)
-			if rec.Type == "restock" {
-				queued[rec.ProductID] = true
+		if push {
+			pushes++
+			if e.Type == "restock" {
+				queued[e.ID] = true
 			}
 		}
 	}
-	// 一轮返回的事件一起推送，同一商家批量放货时可以合并成一条。
-	a.pushStockBatch(ctx, toPush)
+	// 一轮的事件写完再唤醒推送协程，同一商家批量放货时可以合并成一条。
+	if pushes > 0 {
+		a.requestPush(ctx)
+	}
 	a.updateStatus("stock", func(s *SourceStatus) {
 		s.LastNew = len(events)
 		s.LastTotal += len(events)
@@ -216,9 +216,9 @@ func eventQty(e source.StockEvent) *int64 {
 	return q
 }
 
-// handleStockEvent 记录事件并判断是否推送；需要推送的事件返回给调用方，由 pushStockBatch 统一发送。
-// queued 为本批已排队推送补货的产品：数据库里尚未标记已推送，冷却判断需要单独考虑。
-func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source.StockEvent, queued map[string]bool) (*store.StockEvent, error) {
+// handleStockEvent 记录事件并判断是否推送：需要推送的事件以 pending 状态写入，由推送协程发送。
+// queued 为本批已排队推送补货的产品，用于批内冷却。
+func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source.StockEvent, queued map[string]bool) (bool, error) {
 	p := e.Product
 	rec := &store.StockEvent{
 		Seq: e.Seq, Type: e.Type, TS: e.Time(), ProductID: e.ID, Merchant: e.Merchant, MerchantName: p.MerchantName,
@@ -231,7 +231,7 @@ func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source
 	a.applyEventToCatalog(e)
 	m := filter.MatchStock(e, cfg.StockRules)
 	rec.Matched, rec.MatchReason, rec.Picked = m.Matched, m.Reason, m.Picked
-	push := m.Matched && cfg.Meow.Nickname != ""
+	push := m.Push && cfg.Meow.Nickname != ""
 	if push && cfg.Stock.StaleMin > 0 && time.Since(rec.TS) > time.Duration(cfg.Stock.StaleMin)*time.Minute {
 		// 断线续传时拿到的旧补货已无时效价值。
 		push, rec.MatchReason = false, m.Reason+"（已过期）"
@@ -242,7 +242,7 @@ func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source
 	if push && e.Type == "restock" && cfg.Stock.CooldownMin > 0 {
 		last, err := a.Store.LastStockPush(ctx, e.ID)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 		if !last.IsZero() && rec.TS.Sub(last) < time.Duration(cfg.Stock.CooldownMin)*time.Minute {
 			push, rec.MatchReason = false, m.Reason+"（冷却中）"
@@ -253,20 +253,40 @@ func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source
 	}
 	inserted, err := a.Store.InsertStockEvent(ctx, rec)
 	if err != nil || !inserted {
-		return nil, err
+		return false, err
 	}
 	a.Hub.Publish(Event{Kind: "stock", ID: rec.Seq})
-	if !push {
-		return nil, nil
-	}
-	return rec, nil
+	return push, nil
 }
 
-// retryPendingStock 补推失败的事件。补货轮询与交易所轮询都会调用，
-// 用 retryMu 串行化，避免两条轮询同时取到同一批待推送事件而重复发送。
-func (a *App) retryPendingStock(ctx context.Context) {
-	a.retryMu.Lock()
-	defer a.retryMu.Unlock()
+// requestPush 通知推送协程有新的待推送事件。监控循环只负责写库，从不等待 MeoW：
+// MeoW 慢或不可用时补货监控照常跑，事件留在 pending，由推送协程发送与重试。
+func (a *App) requestPush(ctx context.Context) {
+	if a.inlinePush {
+		a.deliverPending(ctx)
+		return
+	}
+	a.Wake("push")
+}
+
+// pushRetryInterval 为没有新事件时推送协程检查待推送（失败重试）的间隔。
+const pushRetryInterval = time.Minute
+
+// runStockPush 是唯一发送补货类推送的协程：收到唤醒立即发送，否则每分钟重试一次失败的推送。
+func (a *App) runStockPush(ctx context.Context) {
+	for {
+		a.deliverPending(ctx)
+		if !a.sleep(ctx, "push", pushRetryInterval) {
+			return
+		}
+	}
+}
+
+// deliverPending 发送全部待推送事件（新事件与失败重试都走这里），同一商家的一批会合并。
+// pushMu 保证同一时间只有一处在发，避免同一条事件被并发取到重复发送。
+func (a *App) deliverPending(ctx context.Context) {
+	a.pushMu.Lock()
+	defer a.pushMu.Unlock()
 	if a.Config().Meow.Nickname == "" {
 		return
 	}
@@ -277,7 +297,7 @@ func (a *App) retryPendingStock(ctx context.Context) {
 	}
 	// 时效关闭时一直重试；待推送事件最多保留 7 天（随库存事件一起清理）。
 	stale := time.Duration(a.Config().Stock.StaleMin) * time.Minute
-	var retry []*store.StockEvent
+	var send []*store.StockEvent
 	for _, rec := range pending {
 		if stale > 0 && time.Since(rec.TS) > stale {
 			if err := a.Store.UpdateStockPush(ctx, rec.Seq, store.PushDropped, "超过时效："+rec.PushError); err != nil {
@@ -285,9 +305,9 @@ func (a *App) retryPendingStock(ctx context.Context) {
 			}
 			continue
 		}
-		retry = append(retry, rec)
+		send = append(send, rec)
 	}
-	a.pushStockBatch(ctx, retry)
+	a.pushStockBatch(ctx, send)
 }
 
 // mergeMin：同一商家、同一类型在一批事件里达到这个数量时合并成一条推送。
