@@ -143,6 +143,8 @@ func TestPagesRender(t *testing.T) {
 	get("/items/rules/ir1")
 	if r := get("/stock"); !strings.Contains(r, "DMIT 整家") || !strings.Contains(r, "补货设置") || strings.Contains(r, "mcard") {
 		t.Error("补货规则页应列出规则与补货设置，不再有商家卡片墙")
+	} else if !strings.Contains(r, "监控 DataWave 交易所") || !strings.Contains(r, `name="exchange_token"`) {
+		t.Error("补货设置里应有交易所监控的开关与令牌输入")
 	}
 	form := get("/stock/rules/s2")
 	for _, want := range []string{"BandwagonHost", "gone:9", "目录里已找不到", `data-catalog="/stock/catalog"`} {
@@ -375,6 +377,14 @@ func TestHistoryPagingDeleteAndKeepDays(t *testing.T) {
 	hx("/settings/stock", url.Values{"enabled": {"on"}, "keep_days": {"14"}})
 	if w := hx("/settings/stock", url.Values{"keep_days": {"999"}}); !strings.Contains(w.Body.String(), "保存天数") {
 		t.Errorf("超出范围应拒绝: %s", w.Body.String())
+	}
+	// 交易所监控与补货共用补货设置：启用时必须有令牌，令牌与间隔一起保存。
+	if w := hx("/settings/stock", url.Values{"enabled": {"on"}, "keep_days": {"14"}, "exchange_enabled": {"on"}}); !strings.Contains(w.Body.String(), "DataWave_token") {
+		t.Errorf("启用交易所但没填令牌应提示: %s", w.Body.String())
+	}
+	hx("/settings/stock", url.Values{"enabled": {"on"}, "keep_days": {"14"}, "exchange_enabled": {"on"}, "exchange_token": {"tok"}, "exchange_interval": {"300"}})
+	if c := s.App.Config(); !c.Stock.Exchange.Enabled || c.Stock.Exchange.Token != "tok" || c.Stock.Exchange.IntervalSec != 300 {
+		t.Errorf("交易所设置未保存: %+v", c.Stock.Exchange)
 	}
 	c := s.App.Config()
 	if c.ItemKeepDays != 0 || c.Stock.KeepDays != 14 {

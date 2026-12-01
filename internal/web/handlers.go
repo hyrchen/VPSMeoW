@@ -830,6 +830,14 @@ func applySettings(cfg *config.Config, section string, r *http.Request) error {
 		cfg.Stock.CooldownMin = pi("cooldown_min")
 		cfg.Stock.StaleMin = pi("stale_min")
 		cfg.Stock.KeepDays = pi("keep_days")
+		cfg.Stock.Exchange.Enabled = checked(r, "exchange_enabled")
+		// 令牌与间隔只在表单确实提交时覆盖：只改别的开关的部分提交不应清掉已保存的令牌。
+		if r.Form.Has("exchange_token") {
+			cfg.Stock.Exchange.Token = strings.TrimSpace(r.FormValue("exchange_token"))
+		}
+		if r.Form.Has("exchange_interval") {
+			cfg.Stock.Exchange.IntervalSec = pi("exchange_interval")
+		}
 	case "feeds":
 		// 三个来源的开关与轮询间隔放在同一张表单里。
 		for _, id := range config.FeedIDs {
@@ -881,6 +889,17 @@ func (s *Server) runNow(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(cfg.EventMerchants()) == 0 {
 			s.flash(w, false, "还没有启用的补货规则，先到「补货」页新建一条")
+			return
+		}
+	}
+	if id == "exchange" {
+		cfg := s.App.Config()
+		if !cfg.Stock.Exchange.Enabled {
+			s.flash(w, false, "交易所监控未开启，先在「补货」页的补货设置里打开")
+			return
+		}
+		if strings.TrimSpace(cfg.Stock.Exchange.Token) == "" {
+			s.flash(w, false, "还没有填写 DataWave_token")
 			return
 		}
 	}

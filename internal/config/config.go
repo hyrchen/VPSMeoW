@@ -200,7 +200,26 @@ type Stock struct {
 	NotifyNewMerchants bool `json:"notify_new_merchants"`
 	// KeepDays：补货历史保存天数，0 为永久。
 	KeepDays int `json:"keep_days"`
+	// Exchange：DataWave 交易所的在售挂单，挂单在目录里表现为“DataWave 交易所”这家商家的套餐。
+	Exchange Exchange `json:"exchange"`
 }
+
+// Exchange 为 DataWave 交易所监控设置。挂单与 StockPing 的套餐共用同一套规则、历史与推送，
+// 因此没有单独的页面：新挂单算“新上架”，挂单改价算“价格变动”，挂单卖出后从目录移除。
+type Exchange struct {
+	Enabled bool `json:"enabled"`
+	// Token 为登录后的 DataWave_token（JWT）。轮询会持续给它续期；
+	// 服务停超过闲置时限后失效，需要重新填写。
+	Token string `json:"token"`
+	// IntervalSec 为轮询间隔（秒）。
+	IntervalSec int `json:"interval_sec"`
+}
+
+// 交易所轮询间隔的取值范围。
+const (
+	MinExchangeSec = 60
+	MaxExchangeSec = 3600
+)
 
 // MaxStockMin 为冷却与时效的上限（7 天，与库存事件保留期一致）。
 const MaxStockMin = 7 * 24 * 60
@@ -269,7 +288,8 @@ func Defaults() *Config {
 			MeowBlog: {Enabled: true, IntervalSec: 600},
 			GWVPS:    {Enabled: true, IntervalSec: 900},
 		},
-		Stock: Stock{Enabled: true, NotifyNewMerchants: true, KeepDays: 7},
+		Stock: Stock{Enabled: true, NotifyNewMerchants: true, KeepDays: 7,
+			Exchange: Exchange{IntervalSec: 180}},
 		// 文章与补货规则都不预置：命中什么完全由用户自己建的规则决定，空列表时页面给出新建引导。
 		ItemKeepDays: 30,
 		ItemRules:    []ItemRule{},
@@ -372,6 +392,12 @@ func (c *Config) Validate() error {
 	s := c.Stock
 	if s.CooldownMin < 0 || s.CooldownMin > MaxStockMin || s.StaleMin < 0 || s.StaleMin > MaxStockMin {
 		return fmt.Errorf("冷却与时效必须在 1–%d 分钟之间，0 为关闭", MaxStockMin)
+	}
+	if s.Exchange.IntervalSec < MinExchangeSec || s.Exchange.IntervalSec > MaxExchangeSec {
+		return fmt.Errorf("交易所刷新间隔必须在 %d–%d 秒之间", MinExchangeSec, MaxExchangeSec)
+	}
+	if s.Exchange.Enabled && strings.TrimSpace(s.Exchange.Token) == "" {
+		return fmt.Errorf("启用交易所监控需要填写 DataWave_token（登录 datawave.sh 后从 Cookie 复制）")
 	}
 	return nil
 }

@@ -1,0 +1,133 @@
+package source
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// DataWave 交易所（https://datawave.sh/console/exchange）是 DataWave 用户之间的二手挂单市场：
+// 用户把自己名下的云主机挂出来卖，页面本身是 console 的一部分，接口在 prod-api 下，
+// 需要登录令牌（cookie 里的 DataWave_token，RuoYi 的 JWT）。
+// 这里只读列表，不做任何交易操作。
+
+const DataWaveBase = "https://datawave.sh"
+
+// dataWavePageSize 为单页条数；当前在售挂单只有十几条，一次请求即可取完。
+const dataWavePageSize = 100
+
+// dataWaveTimeout 限制单次列表请求的耗时，避免卡住整轮轮询。
+const dataWaveTimeout = 20 * time.Second
+
+// DataWaveListing 为一条在售挂单。金额单位是人民币，RenewPriceOneMonth 为原套餐的月付续费价。
+type DataWaveListing struct {
+	ID           int64   `json:"id"`
+	Price        float64 `json:"price"`
+	Status       string  `json:"status"`
+	InstanceName string  `json:"instanceName"`
+	ClusterName  string  `json:"clusterName"`
+	FirstName    string  `json:"firstName"`
+	SecondName   string  `json:"secondName"`
+	OSName       string  `json:"osName"`
+	CPU          float64 `json:"cpu"`
+	Memory       float64 `json:"memory"`
+	Disk         float64 `json:"disk"`
+	Bandwidth    float64 `json:"bandwidth"`
+	Flows        float64 `json:"flows"`
+	UsedFlows    float64 `json:"usedFlows"`
+	RenewPrice   string  `json:"renewPriceOneMonth"`
+	ExpireTime   string  `json:"expireTime"`
+	UserName     string  `json:"userName"`
+	CreateTime   string  `json:"createTime"`
+	Remark       string  `json:"remark"`
+}
+
+type DataWave struct {
+	Base   string
+	Client *http.Client
+}
+
+func NewDataWave(c *http.Client) *DataWave {
+	return &DataWave{Base: DataWaveBase, Client: c}
+}
+
+// Listings 返回全部在售挂单（status=0）。令牌失效时返回可直接展示给用户的错误。
+func (d *DataWave) Listings(ctx context.Context, token string) ([]DataWaveListing, error) {
+	base := d.Base
+	if base == "" {
+		base = DataWaveBase
+	}
+	var out []DataWaveListing
+	for page := 1; page <= 5; page++ {
+		items, total, err := d.page(ctx, base, token, page)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, items...)
+		if len(out) >= total || len(items) < dataWavePageSize {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (d *DataWave) page(ctx context.Context, base, token string, page int) ([]DataWaveListing, int, error) {
+	q := url.Values{}
+	q.Set("pageNum", strconv.Itoa(page))
+	q.Set("pageSize", strconv.Itoa(dataWavePageSize))
+	q.Set("status", "0") // 0 = 在售
+	cctx, cancel := context.WithTimeout(ctx, dataWaveTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, base+"/prod-api/serverExchange/list?"+q.Encode(), nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	// 接口既要 Authorization 也要同名 cookie，缺一个都是 401。
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Cookie", "DataWave_token="+token)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Referer", base+"/console/exchange")
+	req.Header.Set("User-Agent", UserAgent)
+	resp, err := d.Client.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("DataWave 交易所请求失败: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, 0, fmt.Errorf("DataWave 交易所响应读取失败: %w", err)
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, 0, fmt.Errorf("DataWave 登录令牌无效或已失效（HTTP %d），请在补货设置里重新填写", resp.StatusCode)
+	default:
+		return nil, 0, fmt.Errorf("DataWave 交易所请求失败: HTTP %d", resp.StatusCode)
+	}
+	var r struct {
+		Total int               `json:"total"`
+		Rows  []DataWaveListing `json:"rows"`
+	}
+	if err := json.Unmarshal(body, &r); err != nil {
+		// 非 JSON（例如 Cloudflare 的拦截页）时给出可判断的提示。
+		return nil, 0, fmt.Errorf("DataWave 交易所响应解析失败（可能被 Cloudflare 拦截）: %w", err)
+	}
+	return r.Rows, r.Total, nil
+}
+
+// ExpireDay 把到期时间截成 MM-DD，解析失败时原样返回。
+func (l DataWaveListing) ExpireDay() string {
+	if l.ExpireTime == "" {
+		return ""
+	}
+	if t, err := time.Parse("2006-01-02 15:04:05", l.ExpireTime); err == nil {
+		return t.Format("01-02")
+	}
+	return strings.TrimSpace(l.ExpireTime)
+}

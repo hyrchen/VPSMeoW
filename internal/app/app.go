@@ -46,6 +46,7 @@ type App struct {
 	AI        *ai.Client
 	Meow      *notify.Meow
 	StockPing *source.StockPing
+	DataWave  *source.DataWave
 	Hub       *Hub
 
 	mu sync.RWMutex
@@ -76,6 +77,7 @@ func New(ctx context.Context, st *store.Store) (*App, error) {
 		AI:        &ai.Client{HTTP: client},
 		Meow:      &notify.Meow{HTTP: client},
 		StockPing: source.NewStockPing(client),
+		DataWave:  source.NewDataWave(client),
 		Hub:       NewHub(),
 		cfg:       cfg,
 		status:    map[string]*SourceStatus{},
@@ -87,6 +89,8 @@ func New(ctx context.Context, st *store.Store) (*App, error) {
 	}
 	a.status["stock"] = &SourceStatus{ID: "stock", Name: "StockPing"}
 	a.wake["stock"] = make(chan struct{}, 1)
+	a.status["exchange"] = &SourceStatus{ID: "exchange", Name: "DataWave 交易所"}
+	a.wake["exchange"] = make(chan struct{}, 1)
 	a.wake["catalog"] = make(chan struct{}, 1)
 	a.wake["watched"] = make(chan struct{}, 1)
 	a.wake["digest"] = make(chan struct{}, 1)
@@ -157,6 +161,9 @@ func (a *App) saveLocked(ctx context.Context, c *config.Config) error {
 		a.Wake("stock")
 		a.Wake("watched")
 	}
+	if old.Stock.Exchange != c.Stock.Exchange {
+		a.Wake("exchange")
+	}
 	if old.Digest.Enabled != c.Digest.Enabled || !slices.Equal(old.Digest.Times, c.Digest.Times) {
 		a.Wake("digest")
 	}
@@ -183,7 +190,7 @@ func (a *App) Statuses() []SourceStatus {
 	for _, f := range source.Feeds {
 		out = append(out, *a.status[f.ID])
 	}
-	out = append(out, *a.status["stock"])
+	out = append(out, *a.status["stock"], *a.status["exchange"])
 	return out
 }
 
@@ -286,6 +293,7 @@ func (a *App) Run(ctx context.Context) {
 		wg.Go(func() { a.runFeed(ctx, f) })
 	}
 	wg.Go(func() { a.runStock(ctx) })
+	wg.Go(func() { a.runExchange(ctx) })
 	wg.Go(func() { a.runCatalog(ctx) })
 	wg.Go(func() { a.runWatched(ctx) })
 	wg.Go(func() { a.runDigest(ctx) })

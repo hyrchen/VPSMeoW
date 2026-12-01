@@ -52,10 +52,13 @@ func (a *App) runHealth(ctx context.Context) {
 func (a *App) allSourcesRan() bool {
 	cfg := a.Config()
 	for _, s := range a.Statuses() {
-		enabled := false
-		if s.ID == "stock" {
+		var enabled bool
+		switch s.ID {
+		case "stock":
 			enabled = len(cfg.EventMerchants()) > 0
-		} else {
+		case "exchange":
+			enabled = cfg.Stock.Exchange.Enabled
+		default:
 			enabled = cfg.Feeds[s.ID].Enabled
 		}
 		if enabled && s.LastRun.IsZero() {
@@ -85,9 +88,12 @@ func (a *App) healthSummary() string {
 	var parts, errs []string
 	for _, s := range a.Statuses() {
 		var enabled bool
-		if s.ID == "stock" {
+		switch s.ID {
+		case "stock":
 			enabled = cfg.Stock.Enabled
-		} else {
+		case "exchange":
+			enabled = cfg.Stock.Exchange.Enabled
+		default:
 			enabled = cfg.Feeds[s.ID].Enabled
 		}
 		mark := "✓"

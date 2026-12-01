@@ -77,6 +77,64 @@ func (c *catalogState) merge(products []source.Product) {
 	}
 }
 
+// replaceMerchant 用一批产品整体替换某商家的套餐，并更新商家节点。
+// 交易所挂单会卖出、撤单，目录必须跟着上游增减；全量目录里的其他商家不受影响。
+func (c *catalogState) replaceMerchant(m source.Merchant, products []source.Product) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.data == nil {
+		c.data = &Catalog{}
+	}
+	out := make([]source.Product, 0, len(c.data.Products)+len(products))
+	for _, p := range c.data.Products {
+		if p.Merchant != m.ID {
+			out = append(out, p)
+		}
+	}
+	out = append(out, products...)
+	c.data.Products = out
+	c.idx = make(map[string]int, len(out))
+	for i, p := range out {
+		c.idx[p.ID] = i
+	}
+	c.setMerchantLocked(m)
+}
+
+// dropMerchant 把某商家的套餐与商家节点一起从目录里摘掉（交易所监控关闭时）。
+func (c *catalogState) dropMerchant(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.data == nil {
+		return
+	}
+	kept := c.data.Products[:0]
+	for _, p := range c.data.Products {
+		if p.Merchant != id {
+			kept = append(kept, p)
+		}
+	}
+	c.data.Products = kept
+	c.idx = make(map[string]int, len(kept))
+	for i, p := range kept {
+		c.idx[p.ID] = i
+	}
+	c.data.Merchants = slices.DeleteFunc(c.data.Merchants, func(m source.Merchant) bool { return m.ID == id })
+}
+
+// setMerchantLocked 写入商家节点，调用方须持有锁。
+func (c *catalogState) setMerchantLocked(m source.Merchant) {
+	if c.data == nil {
+		c.data = &Catalog{}
+	}
+	for i := range c.data.Merchants {
+		if c.data.Merchants[i].ID == m.ID {
+			c.data.Merchants[i] = m
+			return
+		}
+	}
+	c.data.Merchants = append(c.data.Merchants, m)
+}
+
 // loadCatalog 从数据库恢复上次的目录。
 func (a *App) loadCatalog(ctx context.Context) {
 	raw, ok, err := a.Store.Get(ctx, catalogKey)
@@ -105,6 +163,21 @@ func (a *App) RefreshCatalog(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	prev := a.CatalogSnapshot()
+	// 交易所挂单不在 StockPing 里：开启交易所监控时把上一轮的挂单一起带进新目录。
+	// 否则每次全量刷新都会清掉它们，下一轮交易所轮询又会把它们当成新上架重复记录。
+	if a.Config().Stock.Exchange.Enabled && prev != nil {
+		for _, p := range prev.Products {
+			if p.Merchant == exchangeMerchant {
+				products = append(products, p)
+			}
+		}
+		for _, m := range prev.Merchants {
+			if m.ID == exchangeMerchant {
+				merchants = append(merchants, m)
+			}
+		}
+	}
 	cat := &Catalog{FetchedAt: time.Now(), Merchants: merchants, Products: products}
 	data, err := json.Marshal(cat)
 	if err != nil {
@@ -113,7 +186,6 @@ func (a *App) RefreshCatalog(ctx context.Context) error {
 	if err := a.Store.Set(ctx, catalogKey, string(data)); err != nil {
 		return err
 	}
-	prev := a.CatalogSnapshot()
 	a.catalog.set(cat)
 	a.Log("info", "stock", fmt.Sprintf("目录已刷新：%d 个商家、%d 个产品", len(merchants), len(products)))
 	a.recordNewProducts(ctx, prev, cat)

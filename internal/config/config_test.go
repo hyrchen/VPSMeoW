@@ -7,7 +7,7 @@ func TestParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Feeds) != len(FeedIDs) || len(c.ItemRules) != 0 || len(c.StockRules) != 0 || !c.Stock.NotifyNewMerchants {
+	if len(c.Feeds) != len(FeedIDs) || len(c.ItemRules) != 0 || len(c.StockRules) != 0 || !c.Stock.NotifyNewMerchants || c.Stock.Exchange.IntervalSec != 180 {
 		t.Fatalf("默认配置不完整: %+v", c)
 	}
 	// 保存的值覆盖默认值；缺失的来源与字段沿用默认；空规则列表不被默认值复活；空提示词恢复默认。
@@ -45,6 +45,8 @@ func TestValidate(t *testing.T) {
 		"冷却为负":      func(c *Config) { c.Stock.CooldownMin = -1 },
 		"时效超限":      func(c *Config) { c.Stock.StaleMin = MaxStockMin + 1 },
 		"保存天数超限":    func(c *Config) { c.ItemKeepDays = MaxKeepDays + 1 },
+		"交易所间隔过短":   func(c *Config) { c.Stock.Exchange.IntervalSec = MinExchangeSec - 1 },
+		"交易所开但无令牌":  func(c *Config) { c.Stock.Exchange.Enabled = true; c.Stock.Exchange.Token = " " },
 	}
 	if err := Defaults().Validate(); err != nil {
 		t.Fatalf("默认配置应合法: %v", err)
