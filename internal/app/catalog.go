@@ -176,6 +176,8 @@ func (a *App) RefreshCatalog(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// 配置文本统一拆成便于阅读的格式，目录、选择器、网页与推送共用。
+	normalizeSpecs(products)
 	prev := a.CatalogSnapshot()
 	// 交易所挂单不在 StockPing 里：开启交易所监控时把上一轮的挂单一起带进新目录。
 	// 否则每次全量刷新都会清掉它们，下一轮交易所轮询又会把它们当成新上架重复记录。
@@ -237,6 +239,7 @@ func (a *App) RefreshWatched(ctx context.Context, merchants []string) error {
 	if err != nil {
 		return err
 	}
+	normalizeSpecs(products)
 	prev := a.CatalogSnapshot()
 	added := addedProducts(prev, products)
 	a.catalog.merge(products)
@@ -471,6 +474,7 @@ func (a *App) applyEventToCatalog(e source.StockEvent) {
 		return
 	}
 	p := e.Product
+	p.SpecText = displaySpecText(p.SpecText)
 	switch e.Type {
 	case "restock":
 		p.InStock = true

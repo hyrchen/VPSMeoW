@@ -220,6 +220,7 @@ func eventQty(e source.StockEvent) *int64 {
 // queued 为本批已排队推送补货的产品，用于批内冷却。
 func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source.StockEvent, queued map[string]bool) (bool, error) {
 	p := e.Product
+	p.SpecText = displaySpecText(p.SpecText)
 	rec := &store.StockEvent{
 		Seq: e.Seq, Type: e.Type, TS: e.Time(), ProductID: e.ID, Merchant: e.Merchant, MerchantName: p.MerchantName,
 		Line: p.Line, Name: p.Name, SpecText: p.SpecText, URL: p.URL, Price: p.PriceText(), StockQty: eventQty(e), InStockSec: e.InStockSeconds,
@@ -402,17 +403,14 @@ func (a *App) pushStockBatch(ctx context.Context, recs []*store.StockEvent) {
 }
 
 // FormatStock 生成单个套餐的补货 / 售罄推送：
-// 标题“🟢 商家 补货｜套餐”，正文为“配置 · 价格”，以及剩余数量 / 有货时长 / 命中的规则。
+// 标题“🟢 套餐｜商家 补货”，正文为配置与价格，以及剩余数量 / 有货时长 / 命中的规则。
 func FormatStock(rec *store.StockEvent, showLink bool) notify.Message {
 	icon, verb, img := "🟢", "补货", notify.IconRestock
 	if rec.Type == "soldout" {
 		icon, verb, img = "🔴", "售罄", notify.IconSoldout
 	}
-	title := fmt.Sprintf("%s %s %s｜%s", icon, rec.MerchantName, verb, rec.Name)
-	var lines []string
-	if s := joinNonEmpty(" · ", rec.SpecText, rec.Price); s != "" {
-		lines = append(lines, s)
-	}
+	title := stockTitle(icon, rec.MerchantName, verb, stockName(rec.Name, rec.Line), 1)
+	lines := stockSpecLines(rec.SpecText, rec.Price, rec.Merchant == exchangeMerchant)
 	var extra []string
 	if rec.StockQty != nil {
 		extra = append(extra, fmt.Sprintf("剩余 %d", *rec.StockQty))
@@ -453,14 +451,14 @@ func FormatStockGroup(recs []*store.StockEvent, showLink bool) notify.Message {
 	if first.Type == "soldout" {
 		icon, verb, img = "🔴", "售罄", notify.IconSoldout
 	}
-	title := fmt.Sprintf("%s %s %s %d 个套餐", icon, first.MerchantName, verb, len(uniq))
+	title := stockTitle(icon, first.MerchantName, verb, stockName(first.Name, first.Line), len(uniq))
 	var lines []string
 	for i, r := range uniq {
 		if i == mergeShown {
 			lines = append(lines, fmt.Sprintf("……另有 %d 个", len(uniq)-mergeShown))
 			break
 		}
-		line := joinNonEmpty(" · ", r.Name, r.SpecText, r.Price)
+		line := joinNonEmpty(" · ", r.Name, Oneline(r.SpecText), r.Price)
 		if showLink && r.URL != "" {
 			line += "\n" + r.URL
 		}
@@ -483,43 +481,55 @@ func FormatNewMerchant(rec *store.StockEvent) notify.Message {
 }
 
 // FormatNewProducts 生成同一商家新上架套餐的推送，最多列出 mergeShown 个。
-// 标题“🆕 商家 新上架 N 个套餐”（单个时为“🆕 商家 新上架｜套餐”），每行“套餐 · 配置 · 价格 · 有货/暂无货”。
+// 标题“🆕 套餐｜商家 新上架”（多个时为“🆕 套餐 等 N 款｜商家 新上架”）；
+// 单个时正文按配置 / 价格 / 归属分几行，多个时每款一行。
 func FormatNewProducts(recs []*store.StockEvent, showLink bool) notify.Message {
 	first := recs[0]
-	title := fmt.Sprintf("🆕 %s 新上架 %d 个套餐", first.MerchantName, len(recs))
-	if len(recs) == 1 {
-		title = fmt.Sprintf("🆕 %s 新上架｜%s", first.MerchantName, first.Name)
-	}
-	var lines []string
+	title := stockTitle("🆕", first.MerchantName, "新上架", stockName(first.Name, first.Line), len(recs))
 	img := notify.IconSoldout
-	for i, r := range recs {
+	for _, r := range recs {
 		if r.InStock {
 			img = notify.IconRestock
 		}
-		if i == mergeShown {
-			lines = append(lines, fmt.Sprintf("……另有 %d 个", len(recs)-mergeShown))
-			continue
-		}
-		if i > mergeShown {
-			continue
-		}
-		state := "暂无货"
-		if r.InStock {
-			state = "有货"
-		}
-		line := joinNonEmpty(" · ", r.SpecText, r.Price, state)
-		if len(recs) > 1 {
-			line = joinNonEmpty(" · ", r.Name, line)
+	}
+	var lines []string
+	if len(recs) == 1 {
+		r := first
+		lines = stockSpecLines(r.SpecText, r.Price, r.Merchant == exchangeMerchant)
+		state := stockState(r)
+		if len(lines) == 0 {
+			lines = append(lines, state)
+		} else {
+			lines[len(lines)-1] = joinNonEmpty(" · ", lines[len(lines)-1], state)
 		}
 		if showLink && r.URL != "" {
-			line += "\n" + r.URL
+			lines = append(lines, r.URL)
 		}
-		lines = append(lines, line)
+	} else {
+		for i, r := range recs {
+			if i == mergeShown {
+				lines = append(lines, fmt.Sprintf("……另有 %d 个", len(recs)-mergeShown))
+				break
+			}
+			line := joinNonEmpty(" · ", r.Name, Oneline(r.SpecText), r.Price, stockState(r))
+			if showLink && r.URL != "" {
+				line += "\n" + r.URL
+			}
+			lines = append(lines, line)
+		}
 	}
 	if time.Since(first.TS) > pushDelayNote {
 		lines = append(lines, "⏳ 延迟推送，发现于 "+first.TS.In(CST).Format("01-02 15:04"))
 	}
 	return notify.Message{Category: notify.CatStock, Title: title, Body: strings.Join(lines, "\n"), URL: first.URL, ImgURL: img}
+}
+
+// stockState 返回新上架推送里的库存状态文案。
+func stockState(r *store.StockEvent) string {
+	if r.InStock {
+		return "有货"
+	}
+	return "暂无货"
 }
 
 func humanDuration(d time.Duration) string {

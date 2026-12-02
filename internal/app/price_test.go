@@ -114,14 +114,14 @@ func TestPriceChangeRecordsAndPushes(t *testing.T) {
 	if err := a.RefreshCatalog(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.sent(); len(got) != 1 || !strings.HasPrefix(got[0], "🔽 DMIT 价格变动｜LAX") {
+	if got := m.sent(); len(got) != 1 || !strings.HasPrefix(got[0], "🔽 LAX｜DMIT 价格变动") {
 		t.Fatalf("降价推送 = %v", got)
 	}
 	products[0] = priceProduct("dmit:1", "dmit", "LAX", 95, "month", "¥95/月")
 	if err := a.RefreshCatalog(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.sent(); len(got) != 2 || !strings.HasPrefix(got[1], "🔼 DMIT 价格变动｜LAX") {
+	if got := m.sent(); len(got) != 2 || !strings.HasPrefix(got[1], "🔼 LAX｜DMIT 价格变动") {
 		t.Fatalf("涨价推送 = %v", got)
 	}
 	if events = priceEvents(t, a, ctx); len(events) != 3 {
@@ -197,7 +197,7 @@ func TestRefreshWatchedCatchesNewListingAndPrice(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := m.sent()
-	if len(got) != 2 || !slices.Contains(got, "🆕 DMIT 新上架｜HKG") || !slices.Contains(got, "🔽 DMIT 价格变动｜LAX") {
+	if len(got) != 2 || !slices.Contains(got, "🆕 HKG｜DMIT 新上架") || !slices.Contains(got, "🔽 LAX｜DMIT 价格变动") {
 		t.Fatalf("快刷推送 = %v", got)
 	}
 	if _, ok := a.Product("dmit:2"); !ok {

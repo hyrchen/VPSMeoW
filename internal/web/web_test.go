@@ -408,6 +408,21 @@ func TestDigestHTML(t *testing.T) {
 	}
 }
 
+// 多行配置在补货历史表格里压成一行显示，价格与产品线仍接在后面。
+func TestStockHistoryFlattensSpecText(t *testing.T) {
+	s, get, _ := testSession(t)
+	ctx := context.Background()
+	s.App.Store.InsertStockEvent(ctx, &store.StockEvent{
+		Seq: 10, Type: "new", TS: time.Now(), ProductID: "dw:1", Merchant: "dw", MerchantName: "DataWave 交易所",
+		Name: "US BF-A", Line: "美国 A1", Price: "¥468", InStock: true, Matched: true, MatchReason: "交易所", PushStatus: store.PushSent,
+		SpecText: "1C / 1G / 20GB · 1000Mbps / 666GB/月\n续费 ¥39.00/月 · 到期 11-29\n已用 0.86GB · 卖家 bolian4",
+	})
+	want := "1C / 1G / 20GB · 1000Mbps / 666GB/月 · 续费 ¥39.00/月 · 到期 11-29 · 已用 0.86GB · 卖家 bolian4 · ¥468 · 美国 A1"
+	if page := get("/stock/history?view=all"); !strings.Contains(page, want) {
+		t.Errorf("补货历史应把多行配置压成一行: %q", want)
+	}
+}
+
 // 立即生成时勾了"推送到 MeoW"，生成完直接推送并如实汇报结果。
 func TestDigestNowPush(t *testing.T) {
 	s, _, hx := testSession(t)

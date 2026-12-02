@@ -200,23 +200,42 @@ func mbOf(gb float64) *float64 {
 	return &mb
 }
 
-// exchangeSpecText 生成“1C512M10GB 2Gbps@1TB · 已用 121GB · 续费 ¥10/月 · 到期 12-12 · 卖家 xxx”。
+// exchangeSpecText 生成挂单的配置说明，按展示顺序分行：
+//
+//	1C / 1G / 20GB · 1000Mbps / 666GB/月
+//	续费 ¥39.00/月 · 到期 11-29
+//	已用 0.86GB · 卖家 bolian4
+//
+// 网页表格、套餐选择器这类单行展示位用 Oneline 压平；推送按行展开。
 func exchangeSpecText(l source.DataWaveListing) string {
-	parts := []string{
-		fmt.Sprintf("%gC%gM%gGB", l.CPU, l.Memory*1024, l.Disk),
-		fmt.Sprintf("%gMbps@%gGB/月", l.Bandwidth, l.Flows),
+	config := fmt.Sprintf("%sC / %s / %sGB", numText(l.CPU), memoryText(l.Memory, "G"), numText(l.Disk))
+	var network []string
+	if l.Bandwidth > 0 {
+		network = append(network, numText(l.Bandwidth)+"Mbps")
 	}
-	if l.UsedFlows > 0 {
-		parts = append(parts, fmt.Sprintf("已用 %gGB", l.UsedFlows))
+	if l.Flows > 0 {
+		network = append(network, numText(l.Flows)+"GB/月")
 	}
+	groups := []string{joinNonEmpty(" · ", config, strings.Join(network, " / "))}
+	var renew []string
 	if p := strings.TrimSpace(l.RenewPrice); p != "" {
-		parts = append(parts, "续费 ¥"+p+"/月")
+		renew = append(renew, "续费 ¥"+p+"/月")
 	}
 	if d := l.ExpireDay(); d != "" {
-		parts = append(parts, "到期 "+d)
+		renew = append(renew, "到期 "+d)
+	}
+	if s := joinNonEmpty(" · ", renew...); s != "" {
+		groups = append(groups, s)
+	}
+	var owner []string
+	if l.UsedFlows > 0 {
+		owner = append(owner, fmt.Sprintf("已用 %gGB", l.UsedFlows))
 	}
 	if u := strings.TrimSpace(l.UserName); u != "" {
-		parts = append(parts, "卖家 "+u)
+		owner = append(owner, "卖家 "+u)
 	}
-	return strings.Join(parts, " · ")
+	if s := joinNonEmpty(" · ", owner...); s != "" {
+		groups = append(groups, s)
+	}
+	return strings.Join(groups, "\n")
 }

@@ -717,7 +717,7 @@ func stockLines(events []*store.StockEvent) []stockLine {
 				state = "目前有货"
 			}
 		}
-		desc := joinNonEmpty(" ", g.e.SpecText, g.e.Price)
+		desc := joinNonEmpty(" ", Oneline(g.e.SpecText), g.e.Price)
 		if desc != "" {
 			desc = " " + desc
 		}

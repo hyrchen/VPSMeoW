@@ -204,17 +204,17 @@ func priceDown(oldPrice, newPrice string) bool {
 	return ok1 && ok2 && n < o
 }
 
-// FormatPriceChange 生成单个套餐的价格变动推送：标题“🔽 商家 价格变动｜套餐”，
-// 正文为“配置 · 旧价 → 新价（幅度）”，以及命中的规则与链接。
+// FormatPriceChange 生成单个套餐的价格变动推送：标题“🔽 套餐｜商家 价格变动”，
+// 正文为配置、旧价 → 新价（幅度），以及命中的规则与链接。
 func FormatPriceChange(rec *store.StockEvent, showLink bool) notify.Message {
 	icon, img := "🔼", notify.IconSoldout
 	if priceDown(rec.OldPrice, rec.Price) {
 		icon, img = "🔽", notify.IconRestock
 	}
-	title := fmt.Sprintf("%s %s 价格变动｜%s", icon, rec.MerchantName, rec.Name)
-	var lines []string
-	if s := joinNonEmpty(" · ", rec.SpecText, PriceDeltaText(rec.OldPrice, rec.Price)); s != "" {
-		lines = append(lines, s)
+	title := stockTitle(icon, rec.MerchantName, "价格变动", stockName(rec.Name, rec.Line), 1)
+	lines := stockSpecLines(rec.SpecText, "", rec.Merchant == exchangeMerchant)
+	if d := PriceDeltaText(rec.OldPrice, rec.Price); d != "" {
+		lines = append(lines, d)
 	}
 	if rec.Picked && rec.MatchReason != "" {
 		lines = append(lines, "★ "+rec.MatchReason)
@@ -228,17 +228,17 @@ func FormatPriceChange(rec *store.StockEvent, showLink bool) notify.Message {
 // FormatPriceChanges 把同一商家同一批的多款改价合并为一条推送，最多列出 mergeShown 个。
 func FormatPriceChanges(recs []*store.StockEvent, showLink bool) notify.Message {
 	first := recs[0]
-	title := fmt.Sprintf("💹 %s 价格变动 %d 个套餐", first.MerchantName, len(recs))
 	if len(recs) == 1 {
 		return FormatPriceChange(first, showLink)
 	}
+	title := stockTitle("💹", first.MerchantName, "价格变动", stockName(first.Name, first.Line), len(recs))
 	var lines []string
 	for i, r := range recs {
 		if i == mergeShown {
 			lines = append(lines, fmt.Sprintf("……另有 %d 个", len(recs)-mergeShown))
 			break
 		}
-		line := joinNonEmpty(" · ", r.Name, r.SpecText, PriceDeltaText(r.OldPrice, r.Price))
+		line := joinNonEmpty(" · ", r.Name, Oneline(r.SpecText), PriceDeltaText(r.OldPrice, r.Price))
 		if showLink && r.URL != "" {
 			line += "\n" + r.URL
 		}

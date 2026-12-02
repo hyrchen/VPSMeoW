@@ -112,8 +112,8 @@ func TestExchangeListingsShareStockPipeline(t *testing.T) {
 	}
 	var sawNew, sawPrice bool
 	for _, title := range got {
-		sawNew = sawNew || strings.HasPrefix(title, "🆕 DataWave 交易所 新上架")
-		sawPrice = sawPrice || strings.HasPrefix(title, "🔽 DataWave 交易所 价格变动")
+		sawNew = sawNew || strings.HasPrefix(title, "🆕 TW STD 1T｜DataWave 交易所 新上架")
+		sawPrice = sawPrice || strings.HasPrefix(title, "🔽 TW STD 1T｜DataWave 交易所 价格变动")
 	}
 	if !sawNew || !sawPrice {
 		t.Errorf("应同时推送新挂单与改价: %v", got)
@@ -150,7 +150,7 @@ func TestExchangeListingsShareStockPipeline(t *testing.T) {
 	if err := a.RefreshExchange(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.sent(); len(got) != 3 || got[2] != "🔴 DataWave 交易所 售罄｜TW STD 1T" {
+	if got := m.sent(); len(got) != 3 || got[2] != "🔴 TW STD 1T｜DataWave 交易所 售罄" {
 		t.Fatalf("售罄推送 = %v", got)
 	}
 
@@ -212,7 +212,7 @@ func TestExchangeFirstPollSeedsSilently(t *testing.T) {
 	if err := a.RefreshExchange(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.sent(); len(got) != 1 || !strings.HasPrefix(got[0], "🔽 DataWave 交易所 价格变动") {
+	if got := m.sent(); len(got) != 1 || !strings.HasPrefix(got[0], "🔽 TW STD 1T｜DataWave 交易所 价格变动") {
 		t.Fatalf("改价推送 = %v", got)
 	}
 
@@ -221,7 +221,7 @@ func TestExchangeFirstPollSeedsSilently(t *testing.T) {
 	if err := a.RefreshExchange(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.sent(); len(got) != 2 || !strings.HasPrefix(got[1], "🆕 DataWave 交易所 新上架｜SG STD 1T") {
+	if got := m.sent(); len(got) != 2 || !strings.HasPrefix(got[1], "🆕 SG STD 1T｜DataWave 交易所 新上架") {
 		t.Fatalf("新增挂单推送 = %v", got)
 	}
 }
@@ -247,7 +247,7 @@ func TestFastRefreshPersistsNewProducts(t *testing.T) {
 	if err := a.RefreshWatched(ctx, []string{"dmit"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.sent(); len(got) != 1 || !strings.HasPrefix(got[0], "🆕 DMIT 新上架") {
+	if got := m.sent(); len(got) != 1 || !strings.HasPrefix(got[0], "🆕 HKG｜DMIT 新上架") {
 		t.Fatalf("快刷新上架推送 = %v", got)
 	}
 

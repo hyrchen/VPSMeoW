@@ -454,7 +454,7 @@ func (s *Server) stockCatalog(w http.ResponseWriter, r *http.Request) {
 			if p.InStock {
 				in = 1
 			}
-			rows = append(rows, []any{p.ID, p.Name, lineLabel(p.Line), p.SpecText, p.PriceText(), p.Status, in})
+			rows = append(rows, []any{p.ID, p.Name, lineLabel(p.Line), app.Oneline(p.SpecText), p.PriceText(), p.Status, in})
 		}
 		out[m.ID] = rows
 	}

@@ -471,6 +471,8 @@ func lineLabel(line string) string {
 }
 
 var funcs = template.FuncMap{
+	// oneline 把多行配置文本压成一行，用于补货历史这类单行展示位。
+	"oneline": app.Oneline,
 	"fmtTime": func(t time.Time) string {
 		if t.IsZero() {
 			return "—"

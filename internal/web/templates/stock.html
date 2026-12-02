@@ -150,7 +150,7 @@
   <td class="font-medium">{{.MerchantName}}</td>
   <td class="whitespace-normal">
     {{if eq .Type "merchant"}}<span class="text-muted-foreground">—</span>{{else if .URL}}<a class="hover:underline" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{else}}{{.Name}}{{end}}
-    {{if ne .Type "merchant"}}<div class="text-xs text-muted-foreground">{{.SpecText}}{{if eq .Type "price"}} · {{priceDelta .OldPrice .Price}}{{else}}{{with .Price}} · {{.}}{{end}}{{end}}{{with lineLabel .Line}} · {{.}}{{end}}</div>{{end}}
+    {{if ne .Type "merchant"}}<div class="text-xs text-muted-foreground">{{oneline .SpecText}}{{if eq .Type "price"}} · {{priceDelta .OldPrice .Price}}{{else}}{{with .Price}} · {{.}}{{end}}{{end}}{{with lineLabel .Line}} · {{.}}{{end}}</div>{{end}}
   </td>
   <td class="max-w-64 whitespace-normal text-xs text-muted-foreground">{{if eq .Type "merchant"}}{{.SpecText}}{{else if eq .Type "price"}}{{.MatchReason}}{{else}}{{if eq .Type "new"}}{{if .InStock}}上架时有货{{else}}上架时暂无货{{end}} · {{end}}{{if .StockQty}}剩 {{deref .StockQty}} · {{end}}{{if .InStockSec}}有货 {{dur .InStockSec}} · {{end}}{{.MatchReason}}{{end}}</td>
   <td class="pe-4">

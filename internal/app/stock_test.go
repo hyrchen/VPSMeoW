@@ -193,7 +193,7 @@ func TestFormatStock(t *testing.T) {
 	r := sev(1, "dmit", "restock", "253", "我的套餐")
 	r.StockQty = &qty
 	m := FormatStock(r, false)
-	if m.Title != "🟢 DMIT 补货｜套餐253" || m.Category != notify.CatStock || m.ImgURL != notify.IconRestock {
+	if m.Title != "🟢 套餐253｜DMIT 补货" || m.Category != notify.CatStock || m.ImgURL != notify.IconRestock {
 		t.Errorf("标题/分类/图标错误: %+v", m)
 	}
 	if m.Body != "1C1G\n剩余 3 · ★ 我的套餐" || m.URL != "https://buy/253" {
@@ -211,7 +211,7 @@ func TestFormatStock(t *testing.T) {
 	s := sev(2, "datawave", "soldout", "32", "整家")
 	s.InStockSec = &sec
 	m = FormatStock(s, false)
-	if m.Title != "🔴 DATAWAVE 售罄｜套餐32" || m.ImgURL != notify.IconSoldout || !strings.Contains(m.Body, "本次有货 1 分 39 秒") {
+	if m.Title != "🔴 套餐32｜DATAWAVE 售罄" || m.ImgURL != notify.IconSoldout || !strings.Contains(m.Body, "本次有货 1 分 39 秒") {
 		t.Errorf("售罄格式错误: %+v", m)
 	}
 
@@ -220,7 +220,7 @@ func TestFormatStock(t *testing.T) {
 		many = append(many, sev(int64(i), "panstar", "restock", string(rune('a'+i)), "整家"))
 	}
 	g := FormatStockGroup(many, false)
-	if g.Title != "🟢 PANSTAR 补货 7 个套餐" || !strings.HasSuffix(g.Body, "……另有 2 个") || strings.Count(g.Body, "\n") != 5 {
+	if g.Title != "🟢 套餐a 等 7 款｜PANSTAR 补货" || !strings.HasSuffix(g.Body, "……另有 2 个") || strings.Count(g.Body, "\n") != 5 {
 		t.Errorf("合并格式错误: %q\n%s", g.Title, g.Body)
 	}
 }

@@ -59,7 +59,7 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 	if err := a.RefreshCatalog(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.sent(); len(got) != 2 || !slices.Contains(got, "🆕 DMIT 新上架 2 个套餐") || !slices.Contains(got, "🆕 BWH 新上架｜NEW") {
+	if got := m.sent(); len(got) != 2 || !slices.Contains(got, "🆕 TYO 等 2 款｜DMIT 新上架") || !slices.Contains(got, "🆕 NEW｜BWH 新上架") {
 		t.Fatalf("新上架推送 = %v", got)
 	}
 	if err := a.RefreshCatalog(ctx); err != nil {
@@ -86,7 +86,7 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 		t.Errorf("新上架字段 = %+v", hkg)
 	}
 	msg := FormatNewProducts([]*store.StockEvent{hkg}, false)
-	if msg.Title != "🆕 DMIT 新上架｜HKG" || !strings.Contains(msg.Body, "有货") {
+	if msg.Title != "🆕 HKG｜DMIT 新上架" || !strings.Contains(msg.Body, "有货") {
 		t.Errorf("单个新上架格式 = %+v", msg)
 	}
 
@@ -102,7 +102,7 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 	}
 	m.setFail(false)
 	a.deliverPending(ctx)
-	if got := m.sent(); len(got) != 3 || got[2] != "🆕 DMIT 新上架｜SJC" {
+	if got := m.sent(); len(got) != 3 || got[2] != "🆕 SJC｜DMIT 新上架" {
 		t.Errorf("重试后推送 = %v", got)
 	}
 
