@@ -223,11 +223,15 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request) error {
 	if err := s.App.Store.CreateSession(r.Context(), token, time.Now().Add(sessionTTL)); err != nil {
 		return err
 	}
+	setSessionCookie(w, r, token, int(sessionTTL.Seconds()))
+	return nil
+}
+
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
 		Name: cookieName, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", MaxAge: int(sessionTTL.Seconds()),
+		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", MaxAge: maxAge,
 	})
-	return nil
 }
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.Handler {
@@ -376,7 +380,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName); err == nil {
 		_ = s.App.Store.DeleteSession(r.Context(), c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1})
+	setSessionCookie(w, r, "", -1)
 	redirect(w, r, "/login")
 }
 

@@ -62,6 +62,30 @@ func TestDataWaveUnauthorized(t *testing.T) {
 	}
 }
 
+func TestDataWaveBusinessResponses(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"code":401,"msg":"认证失败"}`, "令牌"},
+		{`{"code":"403","total":0,"rows":[]}`, "令牌"},
+		{`{"code":500,"total":0,"rows":[]}`, "查询失败"},
+		{`{"rows":[]}`, "total"},
+		{`{"total":0,"rows":null}`, "rows"},
+		{`{"total":1,"rows":[{}]}`, "ID"},
+		{`{"code":200,"total":0,"rows":[]}`, ""},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+			d := &DataWave{Base: srv.URL, Client: srv.Client()}
+			_, err := d.Listings(context.Background(), "tok")
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("期望错误包含 %q，得到 %v", tc.want, err)
+			}
+		})
+	}
+}
+
 // 403 且不是鉴权 JSON（例如 Cloudflare 拦截页）时，不能误导用户去换令牌。
 func TestDataWaveBlocked(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

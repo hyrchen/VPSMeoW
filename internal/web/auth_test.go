@@ -95,6 +95,38 @@ func TestLoginRateLimit(t *testing.T) {
 	}
 }
 
+func TestLogoutCookie(t *testing.T) {
+	s := newTestServer(t)
+	for _, tc := range []struct {
+		name, target, forwardedProto string
+		secure                       bool
+	}{
+		{"HTTP", "http://example.test/logout", "", false},
+		{"HTTPS", "https://example.test/logout", "", true},
+		{"ProxiedHTTPS", "http://example.test/logout", "https", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, tc.target, nil)
+			if tc.forwardedProto != "" {
+				r.Header.Set("X-Forwarded-Proto", tc.forwardedProto)
+			}
+			w := httptest.NewRecorder()
+			s.logout(w, r)
+			cookies := w.Result().Cookies()
+			if len(cookies) != 1 {
+				t.Fatalf("登出应返回一个 Cookie，得到 %d 个", len(cookies))
+			}
+			c := cookies[0]
+			if c.Name != cookieName || c.Path != "/" || c.Value != "" || c.MaxAge != -1 {
+				t.Fatalf("未正确清除会话 Cookie: %s", c)
+			}
+			if !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.Secure != tc.secure {
+				t.Fatalf("登出 Cookie 属性不符: %s", c)
+			}
+		})
+	}
+}
+
 func TestLimiterBackoff(t *testing.T) {
 	l := newLoginLimiter()
 	now := time.Now()

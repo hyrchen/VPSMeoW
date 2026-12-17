@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hyrchen/VPSMeoW/internal/config"
 	"github.com/hyrchen/VPSMeoW/internal/filter"
 	"github.com/hyrchen/VPSMeoW/internal/notify"
 	"github.com/hyrchen/VPSMeoW/internal/source"
@@ -16,8 +17,6 @@ import (
 )
 
 const (
-	// 超过该时长的“新”文章视为旧闻直接记为基线，防止来源长时间停用后重新启用时刷屏。
-	itemMaxAge = 24 * time.Hour
 	// 推送失败的消息最多重试这么久，之后放弃。
 	pendingMaxAge = 24 * time.Hour
 	fetchTimeout  = 30 * time.Second
@@ -75,6 +74,11 @@ func (a *App) PollFeed(ctx context.Context, f *source.Feed) error {
 		return err
 	}
 
+	// 博客文章可能在标注发布时间一天后才出现在订阅源中，给它们更长的时效窗口。
+	maxAge := 24 * time.Hour
+	if f.ID == config.MeowBlog || f.ID == config.GWVPS {
+		maxAge = 72 * time.Hour
+	}
 	newCount := 0
 	now := time.Now()
 	for _, it := range items {
@@ -93,8 +97,12 @@ func (a *App) PollFeed(ctx context.Context, f *source.Feed) error {
 			Author: it.Author, Category: it.Category, Published: it.Published, Fetched: now,
 			PushStatus: store.PushNone,
 		}
-		if !hasBaseline || now.Sub(it.Published) > itemMaxAge {
+		if !hasBaseline || now.Sub(it.Published) > maxAge {
 			rec.Status = store.StatusBaseline
+			rec.RuleReason = "首次扫描"
+			if hasBaseline {
+				rec.RuleReason = fmt.Sprintf("发布已超过 %d 小时", maxAge/time.Hour)
+			}
 			if _, err := a.Store.InsertItem(ctx, rec); err != nil {
 				return err
 			}

@@ -506,8 +506,14 @@ type MerchantNode struct {
 // 数据来自定时预取并缓存在数据库里的目录，打开页面不请求上游。
 func (a *App) CatalogTree() []MerchantNode {
 	cat := a.CatalogSnapshot()
+	cfg := a.Config()
+	var out []MerchantNode
+	// 首次请求失败时仍允许选择整家交易所；仅在规则选择器补节点，不影响首次成功建基线。
+	if cfg.Stock.Exchange.Enabled && !catalogHasMerchant(cat, exchangeMerchant) {
+		out = append(out, MerchantNode{Merchant: source.Merchant{ID: exchangeMerchant, Name: exchangeName}})
+	}
 	if cat == nil {
-		return nil
+		return out
 	}
 	a.catalog.mu.RLock()
 	byMerchant := map[string][]source.Product{}
@@ -515,7 +521,6 @@ func (a *App) CatalogTree() []MerchantNode {
 		byMerchant[p.Merchant] = append(byMerchant[p.Merchant], p)
 	}
 	a.catalog.mu.RUnlock()
-	out := make([]MerchantNode, 0, len(cat.Merchants))
 	for _, m := range cat.Merchants {
 		items := byMerchant[m.ID]
 		sort.SliceStable(items, func(i, j int) bool { return items[i].Name < items[j].Name })

@@ -92,7 +92,7 @@ func (d *DataWave) Listings(ctx context.Context, token string) ([]DataWaveListin
 			break
 		}
 	}
-	if len(out) < total {
+	if len(out) != total {
 		return nil, fmt.Errorf("DataWave 交易所挂单没取全（%d/%d），翻页期间列表有变化，下一轮重试", len(out), total)
 	}
 	return out, nil
@@ -137,14 +137,31 @@ func (d *DataWave) page(ctx context.Context, base, token string, page int) ([]Da
 		return nil, 0, fmt.Errorf("DataWave 交易所请求失败: HTTP %d", resp.StatusCode)
 	}
 	var r struct {
-		Total int               `json:"total"`
+		Code  json.Number       `json:"code"`
+		Total *int              `json:"total"`
 		Rows  []DataWaveListing `json:"rows"`
 	}
 	if err := json.Unmarshal(body, &r); err != nil {
 		// 非 JSON（例如 Cloudflare 的拦截页）时给出可判断的提示。
 		return nil, 0, fmt.Errorf("DataWave 交易所响应解析失败（可能被 Cloudflare 拦截）: %w", err)
 	}
-	return r.Rows, r.Total, nil
+	// HTTP 200 也可能是业务错误。只有明确的列表响应才允许覆盖上次目录。
+	switch r.Code {
+	case "", "200": // 旧版列表不带 code
+	case "401", "403":
+		return nil, 0, fmt.Errorf("DataWave 登录令牌已失效或无权限（业务码 %s），请在补货设置里重新填写", r.Code)
+	default:
+		return nil, 0, fmt.Errorf("DataWave 交易所查询失败（业务码 %s）", r.Code)
+	}
+	if r.Total == nil || *r.Total < 0 || r.Rows == nil {
+		return nil, 0, fmt.Errorf("DataWave 交易所列表缺少有效的 total 或 rows，未更新挂单")
+	}
+	for _, row := range r.Rows {
+		if row.ID <= 0 {
+			return nil, 0, fmt.Errorf("DataWave 交易所挂单 ID 无效，未更新挂单")
+		}
+	}
+	return r.Rows, *r.Total, nil
 }
 
 // ExpireDay 把到期时间截成 MM-DD，解析失败时原样返回。

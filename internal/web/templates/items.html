@@ -9,7 +9,7 @@
       {{if .Author}}<span>@{{.Author}}</span>{{end}}
       <time datetime="{{fmtFull .Published}}" title="{{fmtFull .Published}}">{{ago .Published}}</time>
       <span class="ms-auto flex items-center gap-1.5">
-        {{if eq .Status "filtered"}}<span class="badge" data-variant="outline" title="{{why .RuleReason}}">未命中</span>{{else if eq .Status "baseline"}}<span class="badge" data-variant="outline" title="首次扫描或超过 24 小时的旧内容，不处理">基线</span>{{end}}
+        {{if eq .Status "filtered"}}<span class="badge" data-variant="outline" title="{{why .RuleReason}}">未命中</span>{{else if eq .Status "baseline"}}<span class="badge" data-variant="outline" title="抓取于 {{fmtFull .Fetched}}，未进入推送或简报">基线 · {{or .RuleReason "原因未记录"}}</span>{{end}}
         {{if eq .PushStatus "sent"}}<span class="badge" data-variant="success" title="已推送 {{fmtFull .PushedAt}}">已推送</span>
         {{else if eq .PushStatus "pending"}}<span class="badge" data-variant="warning" title="{{.PushError}}">待推送</span>
         {{else if eq .PushStatus "dropped"}}<span class="badge" data-variant="secondary" title="{{.PushError}}">已丢弃</span>{{end}}

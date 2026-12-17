@@ -395,7 +395,16 @@ func defaultItemRuleName(r config.ItemRule) string {
 
 func (s *Server) stockRulesPage(w http.ResponseWriter, r *http.Request) {
 	cfg := s.App.Config()
-	data := map[string]any{"Listening": cfg.StockPingMerchants(), "ExchangeEnabled": cfg.Stock.Exchange.Enabled}
+	data := map[string]any{"Listening": cfg.StockPingMerchants()}
+	if cfg.Stock.Exchange.Enabled {
+		for _, status := range s.App.Statuses() {
+			if status.ID == "exchange" {
+				data["Exchange"] = status
+				data["ExchangeRule"] = slices.Contains(cfg.EventMerchants(), config.ExchangeMerchant)
+				break
+			}
+		}
+	}
 	if cat := s.App.CatalogSnapshot(); cat != nil {
 		data["FetchedAt"] = cat.FetchedAt
 	}

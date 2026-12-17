@@ -100,6 +100,20 @@ func TestExchangeListingsShareStockPipeline(t *testing.T) {
 		t.Fatalf("目录里应有交易所商家与挂单: %+v", a.CatalogTree())
 	}
 
+	// 令牌过期时即使 HTTP 返回 200，也不能清空目录或误报售罄。
+	expired := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"code":401,"msg":"认证失败"}`))
+	}))
+	t.Cleanup(expired.Close)
+	a.DataWave.Base = expired.URL
+	if err := a.RefreshExchange(ctx); err == nil || !strings.Contains(err.Error(), "令牌") {
+		t.Fatalf("应识别登录失效: %v", err)
+	}
+	if len(a.Products(exchangeMerchant)) != 1 || len(m.sent()) != 0 {
+		t.Fatal("登录失效应保留原目录且不推送")
+	}
+	a.DataWave.Base = srv.URL
+
 	// 新挂单 + 已有挂单改价：分别按新上架、价格变动推送。
 	listings = append(listings, exchangeListing(1539, "TW STD 1T", 30))
 	listings[0].Price = 10
@@ -146,7 +160,7 @@ func TestExchangeListingsShareStockPipeline(t *testing.T) {
 	if err := a.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
-	listings = nil
+	listings = []source.DataWaveListing{}
 	if err := a.RefreshExchange(ctx); err != nil {
 		t.Fatal(err)
 	}

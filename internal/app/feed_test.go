@@ -78,6 +78,60 @@ func TestPollFeedBaselineThenPush(t *testing.T) {
 	}
 }
 
+func TestPollFeedAgeBySource(t *testing.T) {
+	for _, tc := range []struct {
+		id, expiredReason string
+		window            time.Duration
+	}{
+		{config.NodeSeek, "发布已超过 24 小时", 24 * time.Hour},
+		{config.MeowBlog, "发布已超过 72 小时", 72 * time.Hour},
+		{config.GWVPS, "发布已超过 72 小时", 72 * time.Hour},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			a, m := newTestApp(t)
+			ctx := context.Background()
+			cfg := a.Config().Clone()
+			cfg.ItemRules = []config.ItemRule{{
+				ID: "test", Name: "全部文章", Enabled: true, Sources: []string{tc.id}, Push: true, PassAll: true,
+				Match: config.Rules{Scope: "all"},
+			}}
+			if err := a.SaveConfig(ctx, cfg); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			items := []source.Item{{GUID: "first", Title: "首次文章", Published: now}}
+			f := testFeed(&items)
+			f.ID = tc.id
+			if err := a.PollFeed(ctx, f); err != nil {
+				t.Fatal(err)
+			}
+			items = append(items,
+				source.Item{GUID: "late", Title: "延迟文章", Published: now.Add(-tc.window + time.Minute)},
+				source.Item{GUID: "old", Title: "过期文章", Published: now.Add(-tc.window - time.Minute)},
+			)
+			if err := a.PollFeed(ctx, f); err != nil {
+				t.Fatal(err)
+			}
+			if got := m.sent(); len(got) != 1 || got[0] != "延迟文章" {
+				t.Fatalf("推送结果 = %v", got)
+			}
+			list, _, err := a.Store.ListItems(ctx, store.ItemQuery{View: "all", Limit: 10})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reasons := map[string]string{}
+			for _, it := range list {
+				if it.Status == store.StatusBaseline {
+					reasons[it.GUID] = it.RuleReason
+				}
+			}
+			if reasons["first"] != "首次扫描" || reasons["old"] != tc.expiredReason {
+				t.Errorf("基线原因错误: %v", reasons)
+			}
+		})
+	}
+}
+
 func TestPollFeedPushOff(t *testing.T) {
 	a, m := newTestApp(t)
 	withNodeSeekRule(t, a, false) // 命中但不单条推送
