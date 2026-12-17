@@ -17,13 +17,14 @@
           {{if $exchange}}
           {{template "switch-field" (dict "Name" "exchange_enabled" "Label" "监控 DataWave 交易所" "On" $dw.Enabled "Default" (defaults).Stock.Exchange.Enabled)}}
           <div class="field"><label for="st-dw-token">交易所令牌</label><input type="password" id="st-dw-token" name="exchange_token" placeholder="{{if $dw.Token}}已加密保存，留空不修改{{else}}Cookie 里的 DataWave_token{{end}}" autocomplete="off"><p>登录 datawave.sh 后填写 Cookie 中的 DataWave_token。令牌失效时需重新获取。</p></div>
+          {{if $dw.Token}}<label class="flex items-center gap-2 text-sm"><input type="checkbox" class="input" name="clear_exchange_token" data-default="" autocomplete="off">保存时清除已存令牌并关闭交易所监控</label>{{end}}
           <div class="field"><label for="st-dw-interval">刷新间隔（秒）</label><input type="number" id="st-dw-interval" name="exchange_interval" min="60" max="3600" required value="{{$dw.IntervalSec}}" data-default="{{(defaults).Stock.Exchange.IntervalSec}}"><p>60–3600 秒，默认 {{(defaults).Stock.Exchange.IntervalSec}} 秒。</p></div>
           {{template "switch-field" (dict "Name" "push_new" "Label" "新挂单推送" "On" $dw.PushNew "Default" (defaults).Stock.Exchange.PushNew)}}
           {{template "switch-field" (dict "Name" "push_price" "Label" "价格变动推送" "On" $dw.PushPrice "Default" (defaults).Stock.Exchange.PushPrice)}}
           {{template "switch-field" (dict "Name" "push_soldout" "Label" "售罄推送" "Desc" "挂单已售出或卖家撤单时通知。" "On" $dw.PushSoldout "Default" (defaults).Stock.Exchange.PushSoldout)}}
           {{template "switch-field" (dict "Name" "notify_auth" "Label" "令牌失效提醒" "On" $dw.NotifyAuth "Default" (defaults).Stock.Exchange.NotifyAuth)}}
           {{else}}
-          {{template "switch-field" (dict "Name" "enabled" "Label" "启用补货监控" "Desc" "仅控制 StockPing 订阅，不影响 DataWave 交易所。" "On" $cfg.Stock.Enabled)}}
+          {{template "switch-field" (dict "Name" "enabled" "Label" "启用补货监控" "Desc" "仅控制 StockPing 订阅，不影响 DataWave 交易所。" "On" $cfg.Stock.Enabled "Default" (defaults).Stock.Enabled)}}
           {{template "switch-field" (dict "Name" "push_restock" "Label" "补货推送" "On" $cfg.Subscription.PushRestock "Default" (defaults).Subscription.PushRestock)}}
           {{template "switch-field" (dict "Name" "push_soldout" "Label" "售罄推送" "On" $cfg.Subscription.PushSoldout "Default" (defaults).Subscription.PushSoldout)}}
           {{template "switch-field" (dict "Name" "push_new" "Label" "新上架推送" "On" $cfg.Subscription.PushNew "Default" (defaults).Subscription.PushNew)}}
@@ -47,10 +48,10 @@
   {{if $exchange}}
     <div id="exchange-results" {{if $dw.Enabled}}hx-get="/stock/exchange" hx-trigger="every 30s, exchange-refresh from:body delay:2s" hx-select="#exchange-results" hx-swap="outerHTML"{{end}}>
     {{with .Data.Exchange}}
-    <div class="sub-bar">
+    <div class="sub-bar sub-status">
       <div class="sub-meta">
         <span class="dot" data-state="{{if $dw.Enabled}}{{if .LastError}}bad{{else if not .LastOK.IsZero}}ok{{end}}{{end}}"></span>
-        <strong>{{if not $dw.Enabled}}监控已关闭{{else if .LastError}}同步失败{{else if .LastOK.IsZero}}等待首次同步{{else}}鉴权成功 · 在售 {{.LastTotal}} 条{{end}}</strong>
+        <strong>{{if not $dw.Enabled}}监控已关闭{{else if .AuthPaused}}鉴权失败，自动轮询已暂停{{else if .LastError}}同步失败{{else if .LastOK.IsZero}}等待首次同步{{else}}鉴权成功 · 在售 {{.LastTotal}} 条{{end}}</strong>
         {{if and $dw.Enabled (not .LastOK.IsZero)}}<span title="{{fmtFull .LastOK}}">上次成功 {{ago .LastOK}}</span>{{end}}
       </div>
       {{if $dw.Enabled}}<button class="btn" type="button" data-variant="outline" data-size="sm" hx-post="/actions/run/exchange" hx-swap="none">{{template "icon" "refresh"}}立即同步</button>{{end}}
@@ -71,11 +72,11 @@
     {{end}}
     </div>
   {{else}}
-    <div class="sub-bar">
+    <div class="sub-bar sub-status">
       <div class="sub-meta">
         <span class="dot" data-state="{{if $cfg.Stock.Enabled}}ok{{end}}"></span>
         <strong>{{if $cfg.Stock.Enabled}}监控已开启{{else}}补货监控已停用{{end}}</strong>
-        <span data-counts></span>
+        <span data-counts>整家 {{len $cfg.Subscription.Merchants}} · 系列 {{len $cfg.Subscription.Series}} · 单款 {{len $cfg.Subscription.Products}} · 关键词 {{len $cfg.Subscription.Keywords}}</span>
       </div>
       {{if eq .Tab "merchants"}}<div class="sub-meta">{{if .Data.FetchedAt}}目录更新于 {{ago .Data.FetchedAt}}{{end}}<button class="btn" type="button" data-variant="ghost" data-size="sm" hx-post="/stock/refresh" hx-swap="none">{{template "icon" "refresh"}}立即更新</button></div>{{end}}
     </div>

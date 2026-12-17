@@ -144,7 +144,11 @@ func TestPagesRender(t *testing.T) {
 	if r := get("/stock"); !strings.Contains(r, "商家订阅") || strings.Contains(r, `name="exchange_token"`) {
 		t.Error("商家订阅和交易所设置应分开")
 	}
-	get("/stock/mine")
+	for _, path := range []string{"/stock", "/stock/mine"} {
+		if !strings.Contains(get(path), "整家 1 · 系列 0 · 单款 0 · 关键词 0") {
+			t.Errorf("%s 应在加载目录前返回订阅统计", path)
+		}
+	}
 	if r := get("/stock/exchange"); !strings.Contains(r, `name="exchange_token"`) {
 		t.Error("交易所缺少令牌输入")
 	}
@@ -192,6 +196,27 @@ func TestStockIdleWithoutSubscriptions(t *testing.T) {
 	}
 	if w := hx("/actions/run/stock", url.Values{}); !strings.Contains(w.Body.String(), `data-flash="error"`) {
 		t.Errorf("没有补货订阅时立即运行应提示原因，得到 %.200s", w.Body.String())
+	}
+}
+
+func TestExchangeClearToken(t *testing.T) {
+	s, get, hx := testSession(t)
+	const field = `name="clear_exchange_token"`
+	if strings.Contains(get("/stock/exchange"), field) {
+		t.Fatal("无令牌时无需显示清除选项")
+	}
+	hx("/settings/exchange", url.Values{"exchange_enabled": {"on"}, "exchange_token": {"demo"}})
+	hx("/settings/exchange", url.Values{"exchange_enabled": {"on"}, "exchange_token": {""}})
+	if !strings.Contains(get("/stock/exchange"), field) || s.App.Config().Stock.Exchange.Token != "demo" {
+		t.Fatal("留空时应保留令牌并提供清除选项")
+	}
+	hx("/settings/exchange", url.Values{"clear_exchange_token": {"on"}, "exchange_token": {"new"}})
+	if ex := s.App.Config().Stock.Exchange; !ex.Enabled || ex.Token != "demo" {
+		t.Fatal("同时清除和替换时不得保存")
+	}
+	hx("/settings/exchange", url.Values{"clear_exchange_token": {"on"}, "exchange_enabled": {"on"}})
+	if ex := s.App.Config().Stock.Exchange; ex.Enabled || ex.Token != "" || strings.Contains(get("/stock/exchange"), field) {
+		t.Fatal("清除后应关闭监控并移除令牌")
 	}
 }
 

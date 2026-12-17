@@ -585,7 +585,7 @@ var funcs = template.FuncMap{
 	// 正式构建优先显示注入的版本，本地构建使用当前源码版本。
 	"version": func() string {
 		if app.Version == "dev" {
-			return "v1.7.0"
+			return "v1.7.1"
 		}
 		return "v" + strings.TrimPrefix(app.Version, "v")
 	},

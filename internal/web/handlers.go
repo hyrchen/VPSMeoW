@@ -666,7 +666,14 @@ func applySettings(cfg *config.Config, section string, r *http.Request) error {
 		cfg.Stock.Exchange.NotifyAuth = checked(r, "notify_auth")
 		cfg.Stock.Exchange.Enabled = checked(r, "exchange_enabled")
 		// 令牌和 AI Key 一样不回显到页面：留空表示保持已保存的令牌不变。
-		if t := strings.TrimSpace(r.FormValue("exchange_token")); t != "" {
+		t := strings.TrimSpace(r.FormValue("exchange_token"))
+		if checked(r, "clear_exchange_token") {
+			if t != "" {
+				return errors.New("不能同时清除和填写新令牌，请选择一种操作")
+			}
+			cfg.Stock.Exchange.Token = ""
+			cfg.Stock.Exchange.Enabled = false
+		} else if t != "" {
 			cfg.Stock.Exchange.Token = t
 		}
 		if r.Form.Has("exchange_interval") {

@@ -20,6 +20,18 @@ func TestFeedAgeSettings(t *testing.T) {
 	}
 }
 
+func TestStockDefaults(t *testing.T) {
+	c := Defaults()
+	ex := c.Stock.Exchange
+	if ex.Enabled || ex.IntervalSec != 180 || !ex.PushNew || !ex.PushSoldout || !ex.PushPrice || !ex.NotifyAuth {
+		t.Error("交易所默认关闭监控，间隔 180 秒，开启全部推送及鉴权提醒")
+	}
+	s, sub := c.Stock, c.Subscription
+	if !s.Enabled || !s.NotifyNewMerchants || !sub.PushRestock || !sub.PushSoldout || !sub.PushNew || !sub.PushPrice || s.CooldownMin != 0 || s.StaleMin != 0 || s.KeepDays != 7 {
+		t.Error("普通补货默认应开启全部通知，冷却和时效为 0，历史保存 7 天")
+	}
+}
+
 func TestParse(t *testing.T) {
 	c, err := Parse(nil)
 	if err != nil {

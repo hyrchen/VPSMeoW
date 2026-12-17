@@ -257,8 +257,8 @@ func Defaults() *Config {
 			GWVPS:    {Enabled: true, IntervalSec: 900, MaxAgeHours: 72},
 		},
 		Stock: Stock{Enabled: true, NotifyNewMerchants: true, KeepDays: 7,
-			Exchange: Exchange{IntervalSec: 180, PushNew: true, NotifyAuth: true}},
-		Subscription: StockSubscription{PushRestock: true, PushNew: true},
+			Exchange: Exchange{IntervalSec: 180, PushNew: true, PushPrice: true, PushSoldout: true, NotifyAuth: true}},
+		Subscription: StockSubscription{PushRestock: true, PushSoldout: true, PushNew: true, PushPrice: true},
 		ItemKeepDays: 30,
 		ItemRules:    []ItemRule{},
 	}

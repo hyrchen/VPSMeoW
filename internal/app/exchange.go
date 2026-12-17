@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -25,6 +26,13 @@ const (
 // runExchange 按设置的间隔轮询交易所；关闭时把这家的挂单从目录里摘掉。
 func (a *App) runExchange(ctx context.Context) {
 	for {
+		// 本轮会使用最新配置，合并已排队的唤醒，避免鉴权失败后立即重复请求。
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.wake["exchange"]:
+		default:
+		}
 		cfg := a.Config().Stock.Exchange
 		if !cfg.Enabled {
 			// 与目录刷新互斥：否则正在进行的全量刷新可能把刚摘掉的挂单又保留回来。
@@ -44,7 +52,16 @@ func (a *App) runExchange(ctx context.Context) {
 			return
 		}
 		a.recordResult(ctx, "exchange", err)
-		if !a.sleep(ctx, "exchange", time.Duration(cfg.IntervalSec)*time.Second) {
+		// 鉴权失败时不设置定时器，只响应手动验证、令牌更新和监控开关。
+		if errors.Is(err, source.ErrDataWaveAuth) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-a.wake["exchange"]:
+				continue
+			}
+		}
+		if !a.sleep(ctx, "exchange", time.Duration(a.Config().Stock.Exchange.IntervalSec)*time.Second) {
 			return
 		}
 	}
@@ -52,9 +69,13 @@ func (a *App) runExchange(ctx context.Context) {
 
 // RefreshExchange 拉取一次在售挂单：新增的挂单按交易所设置记录与推送，并整体更新这家商家的目录。
 func (a *App) RefreshExchange(ctx context.Context) error {
-	cfg := a.Config()
 	a.catalogMu.Lock()
 	defer a.catalogMu.Unlock()
+	// 等待目录锁时用户可能已经清除了令牌。
+	cfg := a.Config()
+	if !cfg.Stock.Exchange.Enabled || cfg.Stock.Exchange.Token == "" {
+		return nil
+	}
 	listings, err := a.DataWave.Listings(ctx, cfg.Stock.Exchange.Token)
 	if err != nil {
 		return err

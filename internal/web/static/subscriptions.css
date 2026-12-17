@@ -12,6 +12,13 @@
 }
 .sub-bar, .sub-tools, .sub-crumbs { margin-bottom: 1rem; }
 .sub-bar, .sub-entry { justify-content: space-between; }
+.sub-status { align-items: flex-start; min-height: 32px; row-gap: .25rem; }
+.sub-status > .sub-meta { min-height: 32px; align-items: center; row-gap: .25rem; }
+.sub-status [data-counts] { font-variant-numeric: tabular-nums; }
+@media (max-width: 42rem) {
+  .sub-status > .sub-meta:first-child { flex-basis: 100%; display: grid; grid-template-columns: .5rem 1fr; grid-template-rows: 32px; row-gap: 0; }
+  .sub-status > .sub-meta:first-child > span:not(.dot) { grid-column: 2; }
+}
 .sub-meta, .sub-muted, .sub-tally, .sub-crumbs, .sub-spec, .sub-keyword p {
   color: var(--muted-foreground); font-size: .8125rem;
 }

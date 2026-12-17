@@ -51,7 +51,7 @@ func TestStaticGzip(t *testing.T) {
 func TestThemeAndVersionMenu(t *testing.T) {
 	_, get, _ := testSession(t)
 	page := get("/")
-	for _, want := range []string{`data-theme-set="system"`, `data-theme-set="light"`, `data-theme-set="dark"`, `GitHub 仓库<span class="badge `, `>v1.7.0</span>`} {
+	for _, want := range []string{`data-theme-set="system"`, `data-theme-set="light"`, `data-theme-set="dark"`, `GitHub 仓库<span class="badge `, `>v1.7.1</span>`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("用户菜单缺少 %s", want)
 		}

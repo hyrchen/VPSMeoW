@@ -9,11 +9,52 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hyrchen/VPSMeoW/internal/config"
 	"github.com/hyrchen/VPSMeoW/internal/source"
 	"github.com/hyrchen/VPSMeoW/internal/store"
 )
+
+func TestExchangePauseAndResume(t *testing.T) {
+	a, _ := newTestApp(t)
+	listings := []source.DataWaveListing{}
+	a.DataWave.Base = exchangeServer(t, &listings).URL
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	update := func(edit func(*config.Exchange)) {
+		t.Helper()
+		if _, err := a.UpdateConfig(ctx, func(c *config.Config) error {
+			edit(&c.Stock.Exchange)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update(func(e *config.Exchange) { e.Enabled, e.Token, e.NotifyAuth = true, "expired", false })
+	done := make(chan struct{})
+	go func() { defer close(done); a.runExchange(ctx) }()
+	defer func() { cancel(); <-done }()
+	waitStatus := func(failures int) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, s := range a.Statuses() {
+				if s.ID == "exchange" && !s.LastRun.IsZero() && s.Failures == failures && s.AuthPaused == (failures > 0) {
+					return
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("交易所未达到预期状态，期望连续失败 %d 次", failures)
+	}
+	waitStatus(1)
+	update(func(e *config.Exchange) { e.PushPrice = !e.PushPrice; e.IntervalSec = 120 })
+	a.Wake("exchange")
+	waitStatus(2)
+	update(func(e *config.Exchange) { e.Token = "tok" })
+	waitStatus(0)
+}
 
 // newTestAppAt 在指定数据库文件上启动实例，用于模拟“同一个库重启后再起一个进程”。
 func newTestAppAt(t *testing.T, path string) (*App, *meowStub) {

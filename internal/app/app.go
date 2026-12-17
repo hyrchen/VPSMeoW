@@ -42,6 +42,7 @@ type SourceStatus struct {
 	// alerted 表示已发送异常通知，恢复时需要补发恢复通知。
 	alerted     bool
 	authAlerted bool
+	AuthPaused  bool
 }
 
 type App struct {
@@ -230,7 +231,7 @@ func (a *App) saveLocked(ctx context.Context, c *config.Config) error {
 		a.Wake("stock")
 		a.Wake("watched")
 	}
-	if old.Stock.Exchange != c.Stock.Exchange {
+	if prev, next := old.Stock.Exchange, c.Stock.Exchange; prev.Enabled != next.Enabled || prev.Token != next.Token {
 		a.Wake("exchange")
 	}
 	if old.Digest.Enabled != c.Digest.Enabled || !slices.Equal(old.Digest.Times, c.Digest.Times) {
@@ -326,6 +327,7 @@ func (a *App) recordResult(ctx context.Context, id string, err error) {
 		name = s.Name
 		now := time.Now()
 		s.LastRun = now
+		s.AuthPaused = authFailure
 		if err == nil {
 			authRecovered = s.authAlerted
 			s.authAlerted = false

@@ -55,6 +55,8 @@
     dialog.addEventListener('close', () => {
       const input = dialog.querySelector('input[type=password]');
       if (input) input.value = '';
+      const clear = dialog.querySelector('[name=clear_exchange_token]');
+      if (clear) clear.checked = false;
     });
     if (page.dataset.subscriptions === 'exchange') return;
     const mine = page.dataset.subscriptions === 'mine';
