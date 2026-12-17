@@ -13,14 +13,7 @@ import (
 	"github.com/hyrchen/VPSMeoW/internal/store"
 )
 
-// DataWave 交易所监控：挂单在目录里就是“DataWave 交易所”这家商家的套餐，
-// 因此不另开页面——规则选择器、补货历史、推送、简报全部复用补货那一套：
-//   - 新挂单 = 新上架（type=new），由规则里的“新上架也推送”决定是否推送
-//   - 挂单改价 = 价格变动（type=price），由“价格变动也推送”决定
-//   - 挂单卖出或撤单 = 从目录移除，不产生事件
-//
-// 交易所不在 StockPing 里，是唯一需要自己去轮询的来源。
-
+// 交易所独立轮询与通知，复用普通补货的事件存储、队列及简报。
 const (
 	// exchangeMerchant 为交易所在目录里的商家 ID，与 StockPing 的商家不会撞车。
 	exchangeMerchant = config.ExchangeMerchant
@@ -57,7 +50,7 @@ func (a *App) runExchange(ctx context.Context) {
 	}
 }
 
-// RefreshExchange 拉取一次在售挂单：新增的挂单按补货规则记录与推送，并整体更新这家商家的目录。
+// RefreshExchange 拉取一次在售挂单：新增的挂单按交易所设置记录与推送，并整体更新这家商家的目录。
 func (a *App) RefreshExchange(ctx context.Context) error {
 	cfg := a.Config()
 	a.catalogMu.Lock()
@@ -67,7 +60,7 @@ func (a *App) RefreshExchange(ctx context.Context) error {
 		return err
 	}
 	products := exchangeProducts(listings)
-	prev := a.CatalogSnapshot()
+	prev := a.catalog.clone()
 	// 目录里还没有交易所这家商家（首次接入或重新开启）：这一轮只建立目录与价格基线，
 	// 否则当前所有在售挂单都会当成“新上架”一次性推出去。
 	seed := !catalogHasMerchant(prev, exchangeMerchant)
@@ -111,11 +104,11 @@ func goneProducts(prev, cur []source.Product) []source.Product {
 }
 
 // recordSoldListings 把消失的挂单记为售罄。接口只返回在售列表，买走与撤单无法区分，统一按售罄处理；
-// 是否推送和普通套餐一样看规则里的“售罄也推送”。挂单 ID 不复用，同一条不会重复记录。
+// 是否推送取决于交易所设置里的“售罄也推送”。挂单 ID 不复用，同一条不会重复记录。
 func (a *App) recordSoldListings(ctx context.Context, cfg *config.Config, gone []source.Product) {
 	pushes := 0
 	for _, p := range gone {
-		m := filter.MatchStock(source.StockEvent{Type: "soldout", ID: p.ID, Merchant: p.Merchant, Product: p}, cfg.StockRules)
+		m := filter.MatchStock(source.StockEvent{Type: "soldout", ID: p.ID, Merchant: p.Merchant, Product: p}, cfg)
 		rec := &store.StockEvent{
 			Type: "soldout", ProductID: p.ID, Merchant: p.Merchant, MerchantName: exchangeName,
 			Line: p.Line, Name: p.Name, SpecText: p.SpecText, URL: p.URL, Price: p.PriceText(),
@@ -146,7 +139,7 @@ func catalogHasMerchant(cat *Catalog, id string) bool {
 	return slices.ContainsFunc(cat.Products, func(p source.Product) bool { return p.Merchant == id })
 }
 
-// exchangeMerchantNode 生成目录里的商家节点，供规则选择器显示“DataWave 交易所”。
+// exchangeMerchantNode 生成目录里的商家节点，用于标识“DataWave 交易所”。
 func exchangeMerchantNode(cfg *config.Config, products []source.Product) source.Merchant {
 	inStock := 0
 	for _, p := range products {

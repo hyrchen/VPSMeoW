@@ -59,7 +59,7 @@ type priceChange struct {
 }
 
 // diffPrices 比较价格基线与本次观察到的价格，返回改价列表与需要写入的基线。
-// 只处理 merchants（启用规则涉及的商家）：其余商家的价格变化不记录，避免历史被无关商家刷屏；
+// 只处理 merchants（当前监听的商家）：其余商家的价格变化不记录，避免历史被无关商家刷屏；
 // 首次见到某个套餐时只建立基线，不算改价。
 func diffPrices(baselines map[string]store.ProductPrice, products []source.Product, merchants []string) ([]priceChange, []store.ProductPrice) {
 	var changes []priceChange
@@ -86,11 +86,14 @@ func diffPrices(baselines map[string]store.ProductPrice, products []source.Produ
 	return changes, updates
 }
 
-// recordPriceChanges 把同一 SKU 的价格变化记入补货历史，并按规则里的“价格变动也推送”决定是否推送。
+// recordPriceChanges 把同一 SKU 的价格变化记入补货历史，并按对应来源的“价格变动也推送”决定是否推送。
 // 未开启该开关时仍然记录，页面上能看到调价轨迹。
 func (a *App) recordPriceChanges(ctx context.Context, products []source.Product) {
 	cfg := a.Config()
-	merchants := cfg.EventMerchants()
+	merchants := a.stockPingMerchants(cfg)
+	if cfg.Stock.Exchange.Enabled {
+		merchants = append(merchants, exchangeMerchant)
+	}
 	if len(merchants) == 0 {
 		return
 	}
@@ -110,7 +113,8 @@ func (a *App) recordPriceChanges(ctx context.Context, products []source.Product)
 	pushes := 0
 	for _, c := range changes {
 		p := c.product
-		m := filter.MatchStock(source.StockEvent{Type: "price", ID: p.ID, Merchant: p.Merchant, Product: p}, cfg.StockRules)
+		p.MerchantName = a.merchantNameOf(p)
+		m := filter.MatchStock(source.StockEvent{Type: "price", Product: p}, cfg)
 		rec := &store.StockEvent{
 			Type: "price", TS: time.Now(), ProductID: p.ID, Merchant: p.Merchant, MerchantName: a.merchantNameOf(p),
 			Line: p.Line, Name: p.Name, SpecText: p.SpecText, URL: p.URL,

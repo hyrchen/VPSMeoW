@@ -120,16 +120,17 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /items/rules/{id}", auth(s.itemRuleSave))
 	mux.Handle("GET /items/{id}", auth(s.itemRow))
 
-	mux.Handle("GET /stock", auth(s.stockRulesPage))
+	mux.Handle("GET /stock", auth(s.stockSubscriptions))
 	mux.Handle("GET /stock/history", auth(s.stockHistory))
 	mux.Handle("POST /stock/delete", auth(s.stockDelete))
-	mux.Handle("GET /stock/rules/{id}", auth(s.stockRuleForm))
+	mux.Handle("GET /stock/mine", auth(s.stockSubscriptions))
+	mux.Handle("GET /stock/exchange", auth(s.stockSubscriptions))
 	mux.Handle("GET /stock/catalog", auth(s.stockCatalog))
-	mux.Handle("POST /stock/rules/{id}", auth(s.stockRuleSave))
+	mux.Handle("POST /stock/subscription", auth(s.stockSubscribe))
 	mux.Handle("POST /stock/refresh", auth(s.stockRefresh))
 
-	mux.Handle("POST /rules/{kind}/{id}/toggle", auth(s.ruleToggle))
-	mux.Handle("POST /rules/{kind}/{id}/delete", auth(s.ruleDelete))
+	mux.Handle("POST /rules/item/{id}/toggle", auth(s.ruleToggle))
+	mux.Handle("POST /rules/item/{id}/delete", auth(s.ruleDelete))
 	mux.Handle("POST /settings/{section}", auth(s.settingsSave))
 	mux.Handle("POST /actions/test-push", auth(s.testPush))
 	mux.Handle("POST /actions/test-ai", auth(s.testAI))
@@ -581,12 +582,12 @@ var funcs = template.FuncMap{
 	"sub": func(a, b int) int { return a - b },
 	// defaults 返回出厂默认配置，供设置表单的“恢复默认”使用。
 	"defaults": func() *config.Config { return config.Defaults() },
-	// version 返回构建版本，本地构建显示 dev。
+	// 正式构建优先显示注入的版本，本地构建使用当前源码版本。
 	"version": func() string {
 		if app.Version == "dev" {
-			return "dev"
+			return "v1.7.0"
 		}
-		return "v" + app.Version
+		return "v" + strings.TrimPrefix(app.Version, "v")
 	},
 	// tabs 构造子导航：tabs 地址1 名称1 是否当前1 地址2 ……
 	"tabs": func(kv ...any) [][]any {

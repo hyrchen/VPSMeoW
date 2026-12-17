@@ -24,7 +24,7 @@
     <div class="table-container">
     <table class="table status-table min-w-[44rem]">
       <thead><tr><th class="ps-6">来源</th><th>状态</th><th>最近成功</th><th>最近一轮</th><th class="pe-6"></th></tr></thead>
-      {{template "status-rows" (dict "Statuses" .Statuses "Cfg" $cfg)}}
+      {{template "status-rows" (dict "Statuses" .Statuses "Cfg" $cfg "Listening" .Listening)}}
     </table>
     </div>
   </section>
@@ -70,7 +70,7 @@
           {{with .LastError}}<p class="mt-1 line-clamp-2 max-w-md text-xs break-all text-muted-foreground" title="{{.}}">{{.}}</p>{{end}}
         </td>
         <td class="text-muted-foreground" title="{{fmtFull .LastOK}}">{{ago .LastOK}}</td>
-        <td class="text-muted-foreground tabular-nums">{{if eq .ID "stock"}}{{if not $.Cfg.Stock.Enabled}}补货监控已关闭{{else if eq (len $.Cfg.StockPingMerchants) 0}}未配置启用的补货规则，暂不轮询{{else}}本次运行收到 {{.LastTotal}} 条事件{{end}}{{else if eq .ID "exchange"}}{{if not $.Cfg.Stock.Exchange.Enabled}}交易所监控已关闭{{else if .LastError}}本轮未更新{{else if .LastOK.IsZero}}—{{else}}在售 {{.LastTotal}} 条，新增 {{.LastNew}}{{end}}{{else if .LastRun.IsZero}}—{{else}}{{.LastTotal}} 条，新增 {{.LastNew}}{{end}}</td>
+        <td class="text-muted-foreground tabular-nums">{{if eq .ID "stock"}}{{if not $.Cfg.Stock.Enabled}}补货监控已关闭{{else if eq (len $.Listening) 0}}暂无匹配的订阅，暂不轮询{{else}}本次运行收到 {{.LastTotal}} 条事件{{end}}{{else if eq .ID "exchange"}}{{if not $.Cfg.Stock.Exchange.Enabled}}交易所监控已关闭{{else if .LastError}}本轮未更新{{else if .LastOK.IsZero}}—{{else}}在售 {{.LastTotal}} 条，新增 {{.LastNew}}{{end}}{{else if .LastRun.IsZero}}—{{else}}{{.LastTotal}} 条，新增 {{.LastNew}}{{end}}</td>
         <td class="pe-6 text-end"><button class="btn" data-variant="outline" data-size="sm" hx-post="/actions/run/{{.ID}}" hx-swap="none" aria-label="立即运行 {{.Name}}">{{template "icon" "play"}}<span class="max-sm:hidden">立即运行</span></button></td>
       </tr>
       {{end}}

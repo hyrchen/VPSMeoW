@@ -22,8 +22,7 @@ const (
 // FeedIDs 为文章类来源的固定顺序。
 var FeedIDs = []string{NodeSeek, MeowBlog, GWVPS}
 
-// Config 为全部运行配置。推送条件统一由规则列表决定：
-// 文章命中任一启用的 ItemRule 即为命中，补货事件命中任一启用的 StockRule 即推送。
+// Config 为全部运行配置。文章按规则匹配，普通补货按统一订阅匹配。
 type Config struct {
 	Meow   Meow            `json:"meow"`
 	AI     AI              `json:"ai"`
@@ -31,10 +30,9 @@ type Config struct {
 	Feeds  map[string]Feed `json:"feeds"`
 	Stock  Stock           `json:"stock"`
 	// ItemKeepDays：文章历史保存天数，0 为永久。放在顶层，因为它对所有来源生效。
-	ItemKeepDays int `json:"item_keep_days"`
-	// ItemRules 为文章规则；StockRules 为补货规则。
-	ItemRules  []ItemRule  `json:"item_rules"`
-	StockRules []StockRule `json:"stock_rules"`
+	ItemKeepDays int               `json:"item_keep_days"`
+	ItemRules    []ItemRule        `json:"item_rules"`
+	Subscription StockSubscription `json:"subscription"`
 }
 
 type Meow struct {
@@ -119,6 +117,7 @@ func (a AI) Ready() bool {
 type Feed struct {
 	Enabled     bool `json:"enabled"`
 	IntervalSec int  `json:"interval_sec"`
+	MaxAgeHours int  `json:"max_age_hours"` // 0 表示不限制文章时效
 }
 
 // Rules 为一条文章规则里的匹配条件。
@@ -157,38 +156,37 @@ func (r ItemRule) AppliesTo(source string) bool {
 	return len(r.Sources) == 0 || slices.Contains(r.Sources, source)
 }
 
-// StockRule 为一条补货规则：Merchants 中商家的全部套餐，以及 Products 中单独选定的套餐。
-type StockRule struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Enabled   bool     `json:"enabled"`
-	Merchants []string `json:"merchants"`
-	Products  []string `json:"products"`
-	// PushSoldout：售罄也推送；默认只推送补货。
-	PushSoldout bool `json:"push_soldout"`
-	// PushNew：规则涉及的商家（整家或其中几款）上架新套餐时推送。新建规则默认开启。
-	PushNew bool `json:"push_new"`
-	// PushPrice：规则涉及的套餐改价时推送（涨价、降价都会推）。默认关闭，避免频繁调价打扰。
-	PushPrice bool `json:"push_price"`
+// StockSeries 按商家与系列名一起匹配，避免不同商家同名系列串订。
+type StockSeries struct {
+	Merchant string `json:"merchant"`
+	Line     string `json:"line"`
 }
 
-// MerchantIDs 返回规则涉及的商家：整家选中的，以及单独选中套餐所属的，去重。
-func (r StockRule) MerchantIDs() []string {
-	out := slices.Clone(r.Merchants)
-	for _, p := range r.Products {
-		if m := ProductMerchant(p); !slices.Contains(out, m) {
-			out = append(out, m)
-		}
+type StockSubscription struct {
+	Merchants   []string      `json:"merchants"`
+	Series      []StockSeries `json:"series"`
+	Products    []string      `json:"products"`
+	Keywords    []string      `json:"keywords"`
+	PushRestock bool          `json:"push_restock"`
+	PushSoldout bool          `json:"push_soldout"`
+	PushNew     bool          `json:"push_new"`
+	PushPrice   bool          `json:"push_price"`
+}
+
+// MerchantIDs 仅返回显式订阅的商家；关键词匹配需要结合实时目录。
+func (r StockSubscription) MerchantIDs() []string {
+	ids := slices.Clone(r.Merchants)
+	for _, s := range r.Series {
+		ids = append(ids, s.Merchant)
 	}
-	return out
+	for _, p := range r.Products {
+		ids = append(ids, ProductMerchant(p))
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
-// Covers 表示规则是否覆盖该产品（整家选中或单独选中）。
-func (r StockRule) Covers(merchant, product string) bool {
-	return slices.Contains(r.Merchants, merchant) || slices.Contains(r.Products, product)
-}
-
-// Stock 为补货监控的全局设置；推送哪些商家与套餐由补货规则决定。
+// Stock 为补货监控设置，Enabled 仅控制普通商家。
 // CooldownMin、StaleMin 为 0 表示关闭（默认）。
 type Stock struct {
 	Enabled bool `json:"enabled"`
@@ -196,7 +194,7 @@ type Stock struct {
 	CooldownMin int `json:"cooldown_min"`
 	// StaleMin：断线恢复后，发生时间早于这段时间的事件只记录不推送。
 	StaleMin int `json:"stale_min"`
-	// NotifyNewMerchants：商家目录里出现新商家时推送（不依赖补货规则，关闭时只记入历史）。
+	// NotifyNewMerchants：商家目录里出现新商家时推送（不依赖普通订阅，关闭时只记入历史）。
 	NotifyNewMerchants bool `json:"notify_new_merchants"`
 	// KeepDays：补货历史保存天数，0 为永久。
 	KeepDays int `json:"keep_days"`
@@ -204,15 +202,15 @@ type Stock struct {
 	Exchange Exchange `json:"exchange"`
 }
 
-// Exchange 为 DataWave 交易所监控设置。挂单与 StockPing 的套餐共用同一套规则、历史与推送，
-// 因此没有单独的页面：新挂单算“新上架”，挂单改价算“价格变动”，挂单卖出后从目录移除。
+// Exchange 独立于 StockPing 的监控开关和订阅范围。
 type Exchange struct {
-	Enabled bool `json:"enabled"`
-	// Token 为登录后的 DataWave_token（JWT）。轮询会持续给它续期；
-	// 服务停超过闲置时限后失效，需要重新填写。
-	Token string `json:"token"`
-	// IntervalSec 为轮询间隔（秒）。
-	IntervalSec int `json:"interval_sec"`
+	Enabled     bool   `json:"enabled"`
+	Token       string `json:"token"`
+	IntervalSec int    `json:"interval_sec"`
+	PushNew     bool   `json:"push_new"`
+	PushPrice   bool   `json:"push_price"`
+	PushSoldout bool   `json:"push_soldout"`
+	NotifyAuth  bool   `json:"notify_auth"`
 }
 
 // 交易所轮询间隔的取值范围。
@@ -230,50 +228,9 @@ func ProductMerchant(id string) string {
 	return m
 }
 
-// ExchangeMerchant 为 DataWave 交易挂在目录与补货规则里的商家 ID。
+// ExchangeMerchant 为 DataWave 交易所在目录里的商家 ID。
 // 它不是 StockPing 的商家，事件与目录都由本地轮询生成，因此请求 StockPing 时要排除。
 const ExchangeMerchant = "dw-exchange"
-
-// EventMerchants 返回需要请求补货事件的商家：启用的补货规则涉及的商家，去重排序。
-// 补货监控停用时为空，完全不请求事件接口。
-func (c *Config) EventMerchants() []string {
-	if !c.Stock.Enabled {
-		return nil
-	}
-	set := map[string]bool{}
-	for _, r := range c.StockRules {
-		if !r.Enabled {
-			continue
-		}
-		for _, m := range r.Merchants {
-			set[m] = true
-		}
-		for _, id := range r.Products {
-			if m := ProductMerchant(id); m != "" {
-				set[m] = true
-			}
-		}
-	}
-	out := make([]string, 0, len(set))
-	for m := range set {
-		out = append(out, m)
-	}
-	slices.Sort(out)
-	return out
-}
-
-// StockPingMerchants 返回要向 StockPing 请求事件的商家：启用规则涉及的商家里去掉交易所。
-// 交易所挂单由本地轮询，混进 StockPing 的商家过滤只会多一个空请求。
-func (c *Config) StockPingMerchants() []string {
-	merchants := c.EventMerchants()
-	out := make([]string, 0, len(merchants))
-	for _, m := range merchants {
-		if m != ExchangeMerchant {
-			out = append(out, m)
-		}
-	}
-	return out
-}
 
 // NewRuleID 生成规则 ID。
 func NewRuleID() string {
@@ -288,12 +245,6 @@ func (c *Config) ItemRule(id string) (int, bool) {
 	return i, i >= 0
 }
 
-// StockRule 按 ID 查找补货规则。
-func (c *Config) StockRule(id string) (int, bool) {
-	i := slices.IndexFunc(c.StockRules, func(r StockRule) bool { return r.ID == id })
-	return i, i >= 0
-}
-
 func Defaults() *Config {
 	return &Config{
 		Meow: Meow{NotifyErrors: true, NotifyStartup: true, HealthHours: 24},
@@ -301,16 +252,15 @@ func Defaults() *Config {
 		Digest: Digest{Times: []string{"09:00", "21:00"}, Prompt: DefaultDigestPrompt, Push: true,
 			MaxArticles: 80, MaxStocks: 40, MaxHours: 48, ManualHours: 24, KeepDays: 30},
 		Feeds: map[string]Feed{
-			NodeSeek: {Enabled: true, IntervalSec: 10},
-			MeowBlog: {Enabled: true, IntervalSec: 600},
-			GWVPS:    {Enabled: true, IntervalSec: 900},
+			NodeSeek: {Enabled: true, IntervalSec: 10, MaxAgeHours: 24},
+			MeowBlog: {Enabled: true, IntervalSec: 600, MaxAgeHours: 72},
+			GWVPS:    {Enabled: true, IntervalSec: 900, MaxAgeHours: 72},
 		},
 		Stock: Stock{Enabled: true, NotifyNewMerchants: true, KeepDays: 7,
-			Exchange: Exchange{IntervalSec: 180}},
-		// 文章与补货规则都不预置：命中什么完全由用户自己建的规则决定，空列表时页面给出新建引导。
+			Exchange: Exchange{IntervalSec: 180, PushNew: true, NotifyAuth: true}},
+		Subscription: StockSubscription{PushRestock: true, PushNew: true},
 		ItemKeepDays: 30,
 		ItemRules:    []ItemRule{},
-		StockRules:   []StockRule{},
 	}
 }
 
@@ -330,10 +280,21 @@ func (c *Config) Clone() *Config {
 // Parse 把存储中的 JSON 合并到默认值上，再做校验。
 func Parse(data []byte) (*Config, error) {
 	c := Defaults()
-	// encoding/json 解码到已有 map 时保留未出现的键，新增来源因此自动沿用默认值。
 	if len(data) > 0 {
-		if err := json.Unmarshal(data, c); err != nil {
+		// 直接解码 map 会覆盖整个 Feed。逐项合并，让旧配置继承默认时效，同时保留显式的 0。
+		saved := struct {
+			*Config
+			Feeds map[string]json.RawMessage `json:"feeds"`
+		}{Config: c}
+		if err := json.Unmarshal(data, &saved); err != nil {
 			return nil, fmt.Errorf("配置 JSON 无效: %w", err)
+		}
+		for id, raw := range saved.Feeds {
+			f := c.Feeds[id]
+			if err := json.Unmarshal(raw, &f); err != nil {
+				return nil, fmt.Errorf("来源 %s 配置无效: %w", id, err)
+			}
+			c.Feeds[id] = f
 		}
 	}
 	if strings.TrimSpace(c.Digest.Prompt) == "" {
@@ -375,6 +336,9 @@ func (c *Config) Validate() error {
 		if !ok {
 			return fmt.Errorf("缺少来源配置 %s", id)
 		}
+		if f.MaxAgeHours < 0 || f.MaxAgeHours > 720 {
+			return fmt.Errorf("%s 文章时效必须在 0–720 小时之间", feedNames[id])
+		}
 		if f.IntervalSec < 5 || f.IntervalSec > 86400 {
 			return fmt.Errorf("%s 轮询间隔必须在 5–86400 秒之间", feedNames[id])
 		}
@@ -389,14 +353,8 @@ func (c *Config) Validate() error {
 		}
 		ids[r.ID] = true
 	}
-	for _, r := range c.StockRules {
-		if err := r.Validate(); err != nil {
-			return err
-		}
-		if ids[r.ID] {
-			return fmt.Errorf("规则 ID 重复：%s", r.ID)
-		}
-		ids[r.ID] = true
+	if err := c.Subscription.Validate(); err != nil {
+		return err
 	}
 	for _, d := range []struct {
 		name string
@@ -459,21 +417,39 @@ func (r ItemRule) Validate() error {
 	return nil
 }
 
-// Validate 校验一条补货规则。
-func (r StockRule) Validate() error {
-	if r.ID == "" {
-		return fmt.Errorf("规则缺少 ID")
+// Validate 空订阅表示暂停监听。交易所只能通过独立设置启用。
+func (r StockSubscription) Validate() error {
+	validMerchant := func(id string) bool {
+		return id != "" && id != ExchangeMerchant && !strings.ContainsAny(id, ",:") && strings.TrimSpace(id) == id
 	}
-	if strings.TrimSpace(r.Name) == "" {
-		return fmt.Errorf("规则名称不能为空")
+	seen := map[string]bool{}
+	for _, id := range r.Merchants {
+		if !validMerchant(id) || seen[id] {
+			return fmt.Errorf("商家 ID 无效或重复：%q", id)
+		}
+		seen[id] = true
 	}
-	if len(r.Merchants)+len(r.Products) == 0 {
-		return fmt.Errorf("规则「%s」至少要选一个商家或套餐", r.Name)
+	series := map[StockSeries]bool{}
+	for _, s := range r.Series {
+		if !validMerchant(s.Merchant) || strings.TrimSpace(s.Line) == "" || series[s] {
+			return fmt.Errorf("系列无效或重复：%s / %s", s.Merchant, s.Line)
+		}
+		series[s] = true
 	}
 	for _, id := range r.Products {
-		if ProductMerchant(id) == "" || !strings.Contains(id, ":") {
-			return fmt.Errorf("规则「%s」的套餐 ID 格式无效 %q，应为 商家:编号", r.Name, id)
+		m, sku, _ := strings.Cut(id, ":")
+		if !validMerchant(m) || strings.TrimSpace(sku) == "" || seen[id] {
+			return fmt.Errorf("套餐 ID 无效或重复：%q，应为 商家:编号", id)
 		}
+		seen[id] = true
+	}
+	keywords := map[string]bool{}
+	for _, k := range r.Keywords {
+		key := strings.ToLower(strings.TrimSpace(k))
+		if key == "" || keywords[key] {
+			return fmt.Errorf("关键词不能为空或重复：%q", k)
+		}
+		keywords[key] = true
 	}
 	return nil
 }

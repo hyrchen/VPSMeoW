@@ -23,13 +23,13 @@ const (
 	stockWaitSec  = 30
 )
 
-// runStock 只为启用的补货规则涉及的商家做长轮询；没有时完全不请求事件接口。
+// runStock 只为订阅涉及的商家做长轮询；没有时完全不请求事件接口。
 func (a *App) runStock(ctx context.Context) {
 	backoff := time.Second
 	for {
-		if len(a.Config().StockPingMerchants()) == 0 {
+		if len(a.StockPingMerchants()) == 0 {
 			a.updateStatus("stock", func(s *SourceStatus) { s.LastError, s.Failures, s.FailingSince = "", 0, time.Time{} })
-			// 补货规则变化时 SaveConfig 会唤醒这里。
+			// 订阅或目录变化时 会唤醒这里。
 			if !a.sleep(ctx, "stock", time.Hour) {
 				return
 			}
@@ -59,7 +59,10 @@ func (a *App) PollStock(ctx context.Context, wait int) error {
 	case <-a.wake["stock"]:
 	default:
 	}
-	merchants := a.Config().StockPingMerchants()
+	merchants := a.StockPingMerchants()
+	if len(merchants) == 0 {
+		return nil
+	}
 	scope := strings.Join(merchants, ",")
 	raw, ok, err := a.Store.Get(ctx, stockCursorKey)
 	if err != nil {
@@ -220,6 +223,10 @@ func eventQty(e source.StockEvent) *int64 {
 // queued 为本批已排队推送补货的产品，用于批内冷却。
 func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source.StockEvent, queued map[string]bool) (bool, error) {
 	p := e.Product
+	if p.Merchant == "" {
+		p.Merchant = e.Merchant
+	}
+	p.MerchantName = a.merchantNameOf(p)
 	p.SpecText = displaySpecText(p.SpecText)
 	rec := &store.StockEvent{
 		Seq: e.Seq, Type: e.Type, TS: e.Time(), ProductID: e.ID, Merchant: e.Merchant, MerchantName: p.MerchantName,
@@ -229,8 +236,9 @@ func (a *App) handleStockEvent(ctx context.Context, cfg *config.Config, e source
 	if rec.TS.IsZero() {
 		rec.TS = time.Now()
 	}
+	e.Product = p
 	a.applyEventToCatalog(e)
-	m := filter.MatchStock(e, cfg.StockRules)
+	m := filter.MatchStock(e, cfg)
 	rec.Matched, rec.MatchReason, rec.Picked = m.Matched, m.Reason, m.Picked
 	push := m.Push && cfg.Meow.Nickname != ""
 	if push && cfg.Stock.StaleMin > 0 && time.Since(rec.TS) > time.Duration(cfg.Stock.StaleMin)*time.Minute {
@@ -322,7 +330,7 @@ type stockPush struct {
 	events []*store.StockEvent
 }
 
-// planStockPushes 把一批待推送事件分组：规则里单独选中的套餐始终单独推送；
+// planStockPushes 把一批待推送事件分组：单独订阅的套餐始终单独推送；
 // 其余按（商家, 类型）归组，达到 mergeMin 个产品时合并为一条，否则逐条推送。
 func planStockPushes(recs []*store.StockEvent) []stockPush {
 	type key struct{ merchant, typ string }

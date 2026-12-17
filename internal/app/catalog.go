@@ -11,22 +11,23 @@ import (
 	"time"
 
 	"github.com/hyrchen/VPSMeoW/internal/config"
+	"github.com/hyrchen/VPSMeoW/internal/filter"
 	"github.com/hyrchen/VPSMeoW/internal/source"
 	"github.com/hyrchen/VPSMeoW/internal/store"
 )
 
 // 商家与产品目录：低频（默认 30 分钟）整体拉取一次并存入 SQLite，重启后直接读缓存，
-// 不必立刻请求上游。规则内商家的事件到达时就地修正对应产品的库存状态，所以这些产品
+// 不必立刻请求上游。已订阅商家的事件到达时就地修正对应产品的库存状态，所以这些产品
 // 是实时的；其他商家的有货数最多滞后一个刷新周期。
 //
-// 启用规则涉及的商家另外走商家过滤接口快刷（默认 5 分钟一次），用于更快发现新上架与改价，
+// 订阅涉及的商家另外走商家过滤接口快刷（默认 5 分钟一次），用于更快发现新上架与改价，
 // 全量目录仍按 catalogInterval 刷新：它负责商家列表与没订阅的商家。
-// 关注商家的有货数最快 5 分钟更新一次，规则内商家的补货 / 售罄仍由事件实时修正。
+// 关注商家的有货数最快 5 分钟更新一次，已订阅商家的补货 / 售罄仍由事件实时修正。
 
 const (
 	catalogKey      = "stock_catalog"
 	catalogInterval = 30 * time.Minute
-	// watchedInterval 为关注商家（启用规则涉及）的快刷间隔。
+	// watchedInterval 为关注商家（订阅涉及）的快刷间隔。
 	watchedInterval = 5 * time.Minute
 )
 
@@ -178,7 +179,7 @@ func (a *App) RefreshCatalog(ctx context.Context) error {
 	}
 	// 配置文本统一拆成便于阅读的格式，目录、选择器、网页与推送共用。
 	normalizeSpecs(products)
-	prev := a.CatalogSnapshot()
+	prev := a.catalog.clone()
 	// 交易所挂单不在 StockPing 里：开启交易所监控时把上一轮的挂单一起带进新目录。
 	// 否则每次全量刷新都会清掉它们，下一轮交易所轮询又会把它们当成新上架重复记录。
 	if a.Config().Stock.Exchange.Enabled && prev != nil {
@@ -201,7 +202,9 @@ func (a *App) RefreshCatalog(ctx context.Context) error {
 	if err := a.Store.Set(ctx, catalogKey, string(data)); err != nil {
 		return err
 	}
+	before := a.StockPingMerchants()
 	a.catalog.set(cat)
+	a.wakeStockScope(before)
 	a.Log("info", "stock", fmt.Sprintf("目录已刷新：%d 个商家、%d 个产品", len(merchants), len(products)))
 	a.recordNewProducts(ctx, prev, cat)
 	a.recordPriceChanges(ctx, products)
@@ -225,7 +228,7 @@ func (a *App) persistCatalog(ctx context.Context) {
 	}
 }
 
-// RefreshWatched 只拉取启用规则涉及的商家（一次请求），用于更快发现新上架与改价。
+// RefreshWatched 只拉取订阅涉及的商家（一次请求），用于更快发现新上架与改价。
 // 与全量刷新共用一把锁：两者都会改目录，交错执行会让新上架被重复判定。
 func (a *App) RefreshWatched(ctx context.Context, merchants []string) error {
 	if len(merchants) == 0 {
@@ -240,9 +243,11 @@ func (a *App) RefreshWatched(ctx context.Context, merchants []string) error {
 		return err
 	}
 	normalizeSpecs(products)
-	prev := a.CatalogSnapshot()
+	prev := a.catalog.clone()
 	added := addedProducts(prev, products)
+	before := a.StockPingMerchants()
 	a.catalog.merge(products)
+	a.wakeStockScope(before)
 	cfg := a.Config()
 	a.recordNewListings(ctx, cfg, added)
 	a.recordPriceChanges(ctx, products)
@@ -289,40 +294,21 @@ func (a *App) insertLocalEvent(ctx context.Context, cfg *config.Config, rec *sto
 	return rec.PushStatus == store.PushPending
 }
 
-// recordNewListings 处理新上架（type=new）：只有开启了“新上架也推送”的启用规则涉及的商家
-// （整家或其中几款）才记录与推送。全量刷新与关注商家快刷共用。
+// recordNewListings 新上架只匹配订阅覆盖的套餐；关闭新上架推送时仍记录历史。
 func (a *App) recordNewListings(ctx context.Context, cfg *config.Config, added []source.Product) {
-	if len(added) == 0 || !cfg.Stock.Enabled {
-		return
-	}
-	ruleOf := map[string][]string{}
-	var merchants []string
-	for _, r := range cfg.StockRules {
-		if !r.Enabled || !r.PushNew {
-			continue
-		}
-		for _, m := range r.MerchantIDs() {
-			if !slices.Contains(merchants, m) {
-				merchants = append(merchants, m)
-			}
-			ruleOf[m] = append(ruleOf[m], r.Name)
-		}
-	}
-	if len(merchants) == 0 {
-		return
-	}
-	pushes := 0
-	n := 0
+	pushes, n := 0, 0
 	for _, p := range added {
-		if !slices.Contains(merchants, p.Merchant) {
+		p.MerchantName = a.merchantNameOf(p)
+		m := filter.MatchStock(source.StockEvent{Type: "new", Product: p}, cfg)
+		if !m.Matched {
 			continue
 		}
 		rec := &store.StockEvent{
 			Type: "new", ProductID: p.ID, Merchant: p.Merchant, MerchantName: a.merchantNameOf(p),
 			Line: p.Line, Name: p.Name, SpecText: p.SpecText, URL: p.URL, Price: p.PriceText(),
-			StockQty: p.StockQty, InStock: p.InStock, Matched: true, MatchReason: strings.Join(ruleOf[p.Merchant], "、"),
+			StockQty: p.StockQty, InStock: p.InStock, Matched: true, MatchReason: m.Reason, Picked: m.Picked,
 		}
-		if a.insertLocalEvent(ctx, cfg, rec, true) {
+		if a.insertLocalEvent(ctx, cfg, rec, m.Push) {
 			pushes++
 		}
 		n++
@@ -361,7 +347,7 @@ func (a *App) recordNewProducts(ctx context.Context, prev, next *Catalog) {
 	}
 	a.recordNewListings(ctx, cfg, addedProducts(prev, next.Products))
 
-	// 新商家：不依赖补货规则，按补货设置里的“有新商家时推送”决定是否推送；关闭时照样记录。
+	// 新商家：不依赖订阅，按补货设置里的“有新商家时推送”决定是否推送；关闭时照样记录。
 	pushes := 0
 	for _, m := range newMerchants(prev, next) {
 		count, inStock := 0, 0
@@ -378,7 +364,7 @@ func (a *App) recordNewProducts(ctx context.Context, prev, next *Catalog) {
 			Name: nameOf(m.ID, m.Name), SpecText: fmt.Sprintf("%d 款套餐，%d 款有货", count, inStock),
 			InStock: inStock > 0, Matched: true, MatchReason: "新商家",
 		}
-		if a.insertLocalEvent(ctx, cfg, rec, cfg.Stock.NotifyNewMerchants) {
+		if a.insertLocalEvent(ctx, cfg, rec, cfg.Stock.Enabled && cfg.Stock.NotifyNewMerchants) {
 			pushes++
 		}
 		a.Log("info", "stock", "发现新商家："+nameOf(m.ID, m.Name))
@@ -404,7 +390,7 @@ func newMerchants(prev, next *Catalog) []source.Merchant {
 }
 
 // runCatalog 按固定周期预取目录；有缓存且未过期时启动后不立即请求。
-// 补货监控停用时也照常预取：新建补货规则时要选商家和套餐，目录需要事先就绪。
+// 补货监控停用时也照常预取：订阅时要选商家和套餐，目录需要事先就绪。
 func (a *App) runCatalog(ctx context.Context) {
 	for {
 		wait := time.Duration(0)
@@ -436,12 +422,67 @@ func (a *App) runCatalog(ctx context.Context) {
 	}
 }
 
-// runWatched 按固定周期快刷关注商家（启用补货规则涉及），用于更早发现新上架与改价。
-// 没有启用的规则时完全不请求；补货监控停用时同样停止。
+// StockPingMerchants 合并显式订阅和关键词当前命中的商家。目录变化时重新计算，
+// 只在范围改变时取消长轮询，继续沿用原有游标切换逻辑。
+func (a *App) StockPingMerchants() []string {
+	return a.stockPingMerchants(a.Config())
+}
+
+func (a *App) stockPingMerchants(cfg *config.Config) []string {
+	if !cfg.Stock.Enabled {
+		return nil
+	}
+	sub := cfg.Subscription
+	ids := sub.MerchantIDs()
+	if len(sub.Keywords) == 0 {
+		return ids
+	}
+	a.catalog.mu.RLock()
+	defer a.catalog.mu.RUnlock()
+	cat := a.catalog.data
+	if cat == nil {
+		return ids
+	}
+	names := make(map[string]string, len(cat.Merchants))
+	matched := map[string]bool{}
+	for _, id := range ids {
+		matched[id] = true
+	}
+	for _, m := range cat.Merchants {
+		names[m.ID] = m.Name
+		if !matched[m.ID] && filter.StockKeyword(source.Product{Merchant: m.ID, MerchantName: m.Name}, sub.Keywords) != "" {
+			ids = append(ids, m.ID)
+			matched[m.ID] = true
+		}
+	}
+	for _, p := range cat.Products {
+		if p.Merchant == "" || matched[p.Merchant] {
+			continue
+		}
+		if p.MerchantName == "" {
+			p.MerchantName = names[p.Merchant]
+		}
+		if filter.StockKeyword(p, sub.Keywords) != "" {
+			ids = append(ids, p.Merchant)
+			matched[p.Merchant] = true
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (a *App) wakeStockScope(before []string) {
+	if !slices.Equal(before, a.StockPingMerchants()) {
+		a.Wake("stock")
+		a.Wake("watched")
+	}
+}
+
+// runWatched 按固定周期快刷关注商家（订阅涉及），用于更早发现新上架与改价。
+// 没有订阅时完全不请求；补货监控停用时同样停止。
 func (a *App) runWatched(ctx context.Context) {
 	for {
-		cfg := a.Config()
-		merchants := cfg.StockPingMerchants()
+		merchants := a.StockPingMerchants()
 		if len(merchants) == 0 {
 			if !a.sleep(ctx, "watched", time.Hour) {
 				return
@@ -495,23 +536,18 @@ func (a *App) applyEventToCatalog(e source.StockEvent) {
 	}
 }
 
-// MerchantNode 为规则编辑器里多级列表的一个商家节点：商家及其全部套餐（按名称排序）。
+// MerchantNode 为订阅页里多级列表的一个商家节点：商家及其全部套餐（按名称排序）。
 type MerchantNode struct {
 	source.Merchant
 	InStockNow int
 	Items      []source.Product
 }
 
-// CatalogTree 返回按名称排序的商家与套餐，供新建 / 编辑补货规则时选择。
+// CatalogTree 返回按名称排序的商家与套餐，供管理订阅时选择。
 // 数据来自定时预取并缓存在数据库里的目录，打开页面不请求上游。
 func (a *App) CatalogTree() []MerchantNode {
 	cat := a.CatalogSnapshot()
-	cfg := a.Config()
 	var out []MerchantNode
-	// 首次请求失败时仍允许选择整家交易所；仅在规则选择器补节点，不影响首次成功建基线。
-	if cfg.Stock.Exchange.Enabled && !catalogHasMerchant(cat, exchangeMerchant) {
-		out = append(out, MerchantNode{Merchant: source.Merchant{ID: exchangeMerchant, Name: exchangeName}})
-	}
 	if cat == nil {
 		return out
 	}
@@ -520,8 +556,9 @@ func (a *App) CatalogTree() []MerchantNode {
 	for _, p := range cat.Products {
 		byMerchant[p.Merchant] = append(byMerchant[p.Merchant], p)
 	}
+	merchants := slices.Clone(cat.Merchants)
 	a.catalog.mu.RUnlock()
-	for _, m := range cat.Merchants {
+	for _, m := range merchants {
 		items := byMerchant[m.ID]
 		sort.SliceStable(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 		n := MerchantNode{Merchant: m, Items: items}
@@ -569,7 +606,9 @@ func (a *App) Product(id string) (source.Product, bool) {
 
 // MerchantName 返回商家显示名，找不到时返回 ID。
 func (a *App) MerchantName(id string) string {
-	if cat := a.CatalogSnapshot(); cat != nil {
+	a.catalog.mu.RLock()
+	defer a.catalog.mu.RUnlock()
+	if cat := a.catalog.data; cat != nil {
 		for _, m := range cat.Merchants {
 			if m.ID == id {
 				return m.Name

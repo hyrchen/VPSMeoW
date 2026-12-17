@@ -1,4 +1,4 @@
-// Package filter 实现文章规则与补货规则的匹配。
+// Package filter 实现文章规则与补货订阅的匹配。
 package filter
 
 import (
@@ -191,47 +191,91 @@ func Describe(reason string) string {
 	return strings.Join(parts, "；")
 }
 
-// StockMatch 为一条补货事件的匹配结果。
+// StockMatch 的命中只决定是否属于订阅；推送开关另算，单款推送不参与合并。
 type StockMatch struct {
-	// Matched：有启用的规则覆盖这款套餐。历史里据此区分“规则涉及”与“规则外”。
 	Matched bool
-	// Push：覆盖它的规则要求推送这类事件。售罄、改价需要对应开关，补货与新上架默认推送。
-	Push bool
-	// Picked：有启用的规则单独选中了这款套餐（不是整家选中）。这类推送不和同商家其他套餐合并。
-	Picked bool
-	// Reason 为覆盖该套餐的启用规则名，售罄 / 改价不推送时附注原因。
-	Reason string
+	Push    bool
+	Picked  bool
+	Reason  string
 }
 
-// MatchStock 用启用的补货规则判断事件：任一规则覆盖该套餐即为命中（记入“规则涉及”）；
-// 是否推送另算——售罄只在覆盖它的规则里有一条开启“售罄也推送”时推送，
-// 改价（type=price）只在有一条规则开启“价格变动也推送”时推送。
-func MatchStock(e source.StockEvent, rules []config.StockRule) StockMatch {
-	var m StockMatch
-	var names []string
-	soldoutOK, priceOK := false, false
-	for _, r := range rules {
-		if !r.Enabled || !r.Covers(e.Merchant, e.ID) {
+// StockKeyword 是目录筛选和事件匹配的共同入口；字段分别匹配，不跨字段拼接。
+func StockKeyword(p source.Product, keywords []string) string {
+	if len(keywords) == 0 || p.Merchant == config.ExchangeMerchant {
+		return ""
+	}
+	fields := []string{p.Merchant, p.MerchantName, p.Line, p.Name, p.SpecText}
+	for i, f := range fields {
+		fields[i] = strings.ToLower(f)
+	}
+	for _, k := range keywords {
+		key := strings.ToLower(strings.TrimSpace(k))
+		if key == "" {
 			continue
 		}
-		names = append(names, r.Name)
-		soldoutOK = soldoutOK || r.PushSoldout
-		priceOK = priceOK || r.PushPrice
-		m.Picked = m.Picked || slices.Contains(r.Products, e.ID)
+		for _, f := range fields {
+			if strings.Contains(f, key) {
+				return k
+			}
+		}
 	}
-	if len(names) == 0 {
-		m.Reason = "不在任何规则内"
-		return m
+	return ""
+}
+
+// MatchStock 每个事件只匹配一次。交易所完全独立，不受 StockPing 的开关或关键词影响。
+func MatchStock(e source.StockEvent, cfg *config.Config) StockMatch {
+	r := cfg.Subscription
+	p := e.Product
+	if e.Merchant != "" {
+		p.Merchant = e.Merchant
+	}
+	if e.ID != "" {
+		p.ID = e.ID
+	}
+	m := StockMatch{Reason: "未订阅"}
+	if p.Merchant == config.ExchangeMerchant {
+		ex := cfg.Stock.Exchange
+		if !ex.Enabled {
+			return m
+		}
+		m.Reason = "DataWave 交易所"
+		r = config.StockSubscription{PushNew: ex.PushNew, PushSoldout: ex.PushSoldout, PushPrice: ex.PushPrice}
+	} else {
+		if !cfg.Stock.Enabled {
+			return m
+		}
+		switch {
+		case slices.Contains(r.Products, p.ID):
+			m.Picked = true
+			m.Reason = "单款订阅"
+		case slices.Contains(r.Merchants, p.Merchant):
+			m.Reason = "整家订阅"
+		case slices.Contains(r.Series, config.StockSeries{Merchant: p.Merchant, Line: p.Line}):
+			m.Reason = "系列：" + p.Line
+		default:
+			k := StockKeyword(p, r.Keywords)
+			if k == "" {
+				return m
+			}
+			m.Reason = "关键词：" + k
+		}
 	}
 	m.Matched = true
-	m.Reason = strings.Join(names, "、")
-	switch {
-	case e.Type == "soldout" && !soldoutOK:
-		m.Reason += "（售罄不推送）"
-	case e.Type == "price" && !priceOK:
-		m.Reason += "（价格变动不推送）"
+	var label string
+	switch e.Type {
+	case "soldout":
+		m.Push, label = r.PushSoldout, "售罄"
+	case "price":
+		m.Push, label = r.PushPrice, "价格变动"
+	case "new":
+		m.Push, label = r.PushNew, "新上架"
+	case "restock":
+		m.Push, label = r.PushRestock, "补货"
 	default:
-		m.Push = true
+		label = "未知事件"
+	}
+	if !m.Push {
+		m.Reason += "（" + label + "不推送）"
 	}
 	return m
 }

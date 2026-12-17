@@ -41,15 +41,45 @@ func sev(seq int64, merchant, typ, id, reason string) *store.StockEvent {
 		Name: "套餐" + id, SpecText: "1C1G", URL: "https://buy/" + id, TS: time.Now(), MatchReason: reason, Picked: reason == "我的套餐"}
 }
 
+func TestOverlappingSubscriptionsPushOnce(t *testing.T) {
+	a, m := newTestApp(t)
+	ctx := context.Background()
+	cfg := a.Config().Clone()
+	cfg.Subscription = config.StockSubscription{
+		Merchants: []string{"dmit"}, Products: []string{"dmit:1"},
+		Series:   []config.StockSeries{{Merchant: "dmit", Line: "premium"}},
+		Keywords: []string{"dmit"}, PushRestock: true,
+	}
+	if err := a.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	e := ev(1, "restock", "dmit:1", time.Now())
+	e.Product.Line = "premium"
+	if err := a.processStockEvents(ctx, []source.StockEvent{e}); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.sent(); len(got) != 1 {
+		t.Fatalf("四种订阅重叠时一条事件应只推送一次：%v", got)
+	}
+	cfg = a.Config().Clone()
+	cfg.Subscription.Merchants, cfg.Subscription.Series, cfg.Subscription.Keywords = nil, nil, nil
+	if err := a.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.processStockEvents(ctx, []source.StockEvent{ev(2, "restock", "dmit:1", time.Now()), ev(3, "restock", "dmit:2", time.Now())}); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.sent(); len(got) != 2 || !strings.Contains(got[1], "dmit:1") {
+		t.Fatalf("取消整家后应保留单款订阅且不推送其他套餐：%v", got)
+	}
+}
+
 func TestPollStock(t *testing.T) {
 	a, m := newTestApp(t)
 	ctx := context.Background()
 	cfg := a.Config().Clone()
 	cfg.Stock.CooldownMin, cfg.Stock.StaleMin = 10, 10 // 默认关闭，这里开启以覆盖冷却与时效逻辑
-	cfg.StockRules = []config.StockRule{
-		{ID: "r1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}},
-		{ID: "r2", Name: "VMISS 7", Enabled: true, Products: []string{"vmiss:7"}},
-	}
+	cfg.Subscription = config.StockSubscription{Merchants: []string{"dmit"}, Products: []string{"vmiss:7"}, PushRestock: true}
 	a.SaveConfig(ctx, cfg)
 	a.catalog.set(&Catalog{Products: []source.Product{{ID: "dmit:3", Merchant: "dmit", Status: "sold_out"}}})
 
@@ -100,7 +130,7 @@ func TestPollStock(t *testing.T) {
 	// 订阅范围变化（dmit → bwh，vmiss 保留）：保留商家在旧游标之后的事件要取完并推送，
 	// 新商家不回放历史，游标跳到全局最新。
 	cfg = a.Config().Clone()
-	cfg.StockRules[0].Merchants = []string{"bwh"}
+	cfg.Subscription.Merchants = []string{"bwh"}
 	a.SaveConfig(ctx, cfg)
 	latest = 200
 	late := ev(150, "restock", "vmiss:7", now)

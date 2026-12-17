@@ -265,7 +265,8 @@ func TestDigestPromptIncludesRuleFocus(t *testing.T) {
 		{ID: "r2", Name: "NodeSeek 关键词", Enabled: true, Sources: []string{config.NodeSeek}, Match: config.Rules{Scope: "all", Keywords: []string{"补货", "促销"}}},
 		{ID: "r3", Name: "已停用的规则", Enabled: false, Sources: []string{config.NodeSeek}, Push: true, PassAll: true, Match: config.Rules{Scope: "all"}},
 	}
-	cfg.StockRules = []config.StockRule{{ID: "s1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}}}
+	cfg.Subscription = config.StockSubscription{Merchants: []string{"dmit"}, Series: []config.StockSeries{{Merchant: "green", Line: "ssd"}}, Products: []string{"bwh:1"}, Keywords: []string{"9929"}, PushRestock: true}
+	cfg.Stock.Exchange = config.Exchange{Enabled: true, Token: "private-token", IntervalSec: 180}
 	if err := a.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -278,10 +279,13 @@ func TestDigestPromptIncludesRuleFocus(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, want := range []string{"我的提示词", "用户关注侧重", "[重点] MeoW 全部文章", "[概览] NodeSeek 关键词", "关键词 补货、促销", "[补货] DMIT 整家"} {
+	for _, want := range []string{"我的提示词", "用户关注侧重", "[重点] MeoW 全部文章", "[概览] NodeSeek 关键词", "关键词 补货、促销", "[补货] 整家 dmit", "系列 green/ssd", "单款 bwh:1", "关键词 9929", "[补货] DataWave 交易所"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("提示词缺少 %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, cfg.Stock.Exchange.Token) {
+		t.Error("提示词不得暴露交易所令牌")
 	}
 	if strings.Contains(got, "已停用的规则") {
 		t.Error("停用的规则不应出现在提示词里")

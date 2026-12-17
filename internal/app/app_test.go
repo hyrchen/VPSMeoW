@@ -19,7 +19,7 @@ func TestUpdateConfigConcurrent(t *testing.T) {
 	for i := range 20 {
 		wg.Go(func() {
 			_, err := a.UpdateConfig(ctx, func(c *config.Config) error {
-				c.StockRules = append(c.StockRules, config.StockRule{ID: fmt.Sprintf("r%d", i), Name: "r", Enabled: true, Merchants: []string{fmt.Sprintf("m%d", i)}})
+				c.Subscription.Merchants = append(c.Subscription.Merchants, fmt.Sprintf("m%d", i))
 				return nil
 			})
 			if err != nil {
@@ -28,15 +28,15 @@ func TestUpdateConfigConcurrent(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if got := len(a.Config().StockRules); got != 20 {
-		t.Fatalf("应保留全部 20 条规则，得到 %d", got)
+	if got := len(a.Config().Subscription.Merchants); got != 20 {
+		t.Fatalf("应保留全部 20 家订阅，得到 %d", got)
 	}
 	// fn 出错时不保存。
 	_, err := a.UpdateConfig(ctx, func(c *config.Config) error {
-		c.StockRules = nil
+		c.Subscription.Merchants = nil
 		return fmt.Errorf("表单错误")
 	})
-	if err == nil || len(a.Config().StockRules) != 20 {
+	if err == nil || len(a.Config().Subscription.Merchants) != 20 {
 		t.Fatal("fn 返回错误时不应保存")
 	}
 }

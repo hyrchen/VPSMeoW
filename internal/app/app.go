@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -39,7 +40,8 @@ type SourceStatus struct {
 	LastTotal    int
 	LastNew      int
 	// alerted 表示已发送异常通知，恢复时需要补发恢复通知。
-	alerted bool
+	alerted     bool
+	authAlerted bool
 }
 
 type App struct {
@@ -224,7 +226,7 @@ func (a *App) saveLocked(ctx context.Context, c *config.Config) error {
 			a.Wake(id)
 		}
 	}
-	if !slices.Equal(old.EventMerchants(), c.EventMerchants()) {
+	if old.Stock.Enabled != c.Stock.Enabled || !sameJSON(old.Subscription, c.Subscription) {
 		a.Wake("stock")
 		a.Wake("watched")
 	}
@@ -314,7 +316,9 @@ const (
 
 // recordResult 统一处理来源成功 / 失败的状态、连续失败告警与恢复通知（只在告警过之后才发恢复通知）。
 func (a *App) recordResult(ctx context.Context, id string, err error) {
-	var alert, recovered bool
+	cfg := a.Config()
+	authFailure := id == "exchange" && errors.Is(err, source.ErrDataWaveAuth)
+	var alert, recovered, authAlert, authRecovered bool
 	var name string
 	var failures int
 	var since time.Time
@@ -323,6 +327,8 @@ func (a *App) recordResult(ctx context.Context, id string, err error) {
 		now := time.Now()
 		s.LastRun = now
 		if err == nil {
+			authRecovered = s.authAlerted
+			s.authAlerted = false
 			recovered = s.alerted
 			s.LastOK, s.LastError, s.Failures, s.FailingSince, s.alerted = now, "", 0, time.Time{}, false
 			return
@@ -333,14 +339,29 @@ func (a *App) recordResult(ctx context.Context, id string, err error) {
 		}
 		s.Failures++
 		failures, since = s.Failures, s.FailingSince
-		if !s.alerted && s.Failures >= alertMinFailures && now.Sub(s.FailingSince) >= alertMinDuration {
+		// 交易所鉴权失败不能靠网络重试恢复：独立开关、立即提醒，成功前只发一次。
+		if authFailure {
+			if cfg.Stock.Exchange.NotifyAuth && !s.authAlerted && cfg.Meow.Nickname != "" {
+				authAlert, s.authAlerted = true, true
+			}
+			return
+		}
+		if !s.alerted && !s.authAlerted && s.Failures >= alertMinFailures && now.Sub(s.FailingSince) >= alertMinDuration {
 			alert, s.alerted = true, true
 		}
 	})
 	if err != nil {
 		a.Log("error", id, err.Error())
 	}
-	if !a.Config().Meow.NotifyErrors {
+	if authAlert {
+		a.notifySystem(ctx, "⚠️ "+name+" 鉴权失败", err.Error())
+		return
+	}
+	if authRecovered && cfg.Stock.Exchange.NotifyAuth {
+		a.notifySystem(ctx, "✅ "+name+" 已恢复", "鉴权已恢复，监控正常运行。")
+		return
+	}
+	if !cfg.Meow.NotifyErrors {
 		return
 	}
 	if alert {

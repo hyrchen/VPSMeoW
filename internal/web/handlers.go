@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -60,7 +59,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.App.Config()
 	s.renderPage(w, r, "dashboard", page{Title: "总览", Active: "dashboard", Data: map[string]any{
-		"Counts": counts, "Statuses": s.App.Statuses(), "Digest": digest, "NextDigest": s.App.NextDigest(),
+		"Listening": s.App.StockPingMerchants(), "Counts": counts, "Statuses": s.App.Statuses(), "Digest": digest, "NextDigest": s.App.NextDigest(),
 		"NeedSetup": cfg.Meow.Nickname == "",
 	}})
 }
@@ -335,7 +334,7 @@ func (s *Server) itemRuleSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 名称留空，或仍是按旧来源自动生成的名称（用户没改过）时，按新的来源重新命名；自己起的名字保持不变。
-	// 与补货规则保持一致：表单会把自动生成的旧名称带回，不能当成用户自定义的名称。
+	// 表单会把自动生成的旧名称带回，不能当成用户自定义的名称。
 	if id != "new" {
 		cfg := s.App.Config()
 		if i, ok := cfg.ItemRule(id); ok && rule.Name == defaultItemRuleName(cfg.ItemRules[i]) {
@@ -393,170 +392,6 @@ func defaultItemRuleName(r config.ItemRule) string {
 //
 // 页面数据全部来自本地：目录每 30 分钟预取一次并缓存，历史来自本地事件库，打开页面不请求 StockPing。
 
-func (s *Server) stockRulesPage(w http.ResponseWriter, r *http.Request) {
-	cfg := s.App.Config()
-	data := map[string]any{"Listening": cfg.StockPingMerchants()}
-	if cfg.Stock.Exchange.Enabled {
-		for _, status := range s.App.Statuses() {
-			if status.ID == "exchange" {
-				data["Exchange"] = status
-				data["ExchangeRule"] = slices.Contains(cfg.EventMerchants(), config.ExchangeMerchant)
-				break
-			}
-		}
-	}
-	if cat := s.App.CatalogSnapshot(); cat != nil {
-		data["FetchedAt"] = cat.FetchedAt
-	}
-	s.renderPage(w, r, "stock-rules", page{Title: "补货规则", Active: "stock", Tab: "rules", Data: data})
-}
-
-// stockRuleForm 新建（id 为 new）或编辑补货规则。选择器为商家 → 套餐两级列表，数据来自预取的目录。
-func (s *Server) stockRuleForm(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	rule := config.StockRule{Enabled: true, PushNew: true} // 新建规则默认推送新上架
-	if id != "new" {
-		cfg := s.App.Config()
-		i, ok := cfg.StockRule(id)
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		rule = cfg.StockRules[i]
-	}
-	tree := s.App.CatalogTree()
-	// 规则里选了、但目录里已找不到的套餐（下架或改了 ID），单独列出，方便取消。
-	known := map[string]bool{}
-	for _, m := range tree {
-		for _, p := range m.Items {
-			known[p.ID] = true
-		}
-	}
-	var missing []string
-	picked := []string{}
-	for _, p := range rule.Products {
-		if known[p] {
-			picked = append(picked, p)
-		} else {
-			missing = append(missing, p)
-		}
-	}
-	// 套餐列表不在页面里渲染（两千多款、HTML 近 2MB），由前端从 /stock/catalog 取 JSON 按需展开；
-	// Picked 为目录里仍存在的已选套餐，交给前端维护选择状态。
-	pickedJSON, _ := json.Marshal(picked)
-	data := map[string]any{"Rule": rule, "New": id == "new", "Tree": tree, "Missing": missing, "Picked": string(pickedJSON)}
-	if cat := s.App.CatalogSnapshot(); cat != nil {
-		data["FetchedAt"] = cat.FetchedAt
-	}
-	s.renderPage(w, r, "stock-rule-form", page{Title: "补货规则", Active: "stock", Tab: "rules", Data: data})
-}
-
-// stockCatalog 以紧凑 JSON 返回全部套餐，供补货规则编辑页按需渲染。
-// 格式：{"商家ID": [[ID, 名称, 产品线, 配置, 价格, 状态, 有货(0/1)], ...]}，套餐按名称排序。
-// 有货状态会随实时事件变化，不做缓存；响应经 gzip 后约百 KB。
-func (s *Server) stockCatalog(w http.ResponseWriter, r *http.Request) {
-	out := map[string][][]any{}
-	for _, m := range s.App.CatalogTree() {
-		rows := make([][]any, 0, len(m.Items))
-		for _, p := range m.Items {
-			in := 0
-			if p.InStock {
-				in = 1
-			}
-			rows = append(rows, []any{p.ID, p.Name, lineLabel(p.Line), app.Oneline(p.SpecText), p.PriceText(), p.Status, in})
-		}
-		out[m.ID] = rows
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	if err := json.NewEncoder(w).Encode(out); err != nil {
-		s.App.Log("error", "web", "输出套餐目录失败："+err.Error())
-	}
-}
-
-func (s *Server) stockRuleSave(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		s.flash(w, false, err.Error())
-		return
-	}
-	id := r.PathValue("id")
-	merchants := r.Form["merchants"]
-	// 整家选中的商家，单独勾选的套餐已被覆盖，不再重复保存。
-	var products []string
-	for _, p := range r.Form["products"] {
-		if !slices.Contains(merchants, config.ProductMerchant(p)) && !slices.Contains(products, p) {
-			products = append(products, p)
-		}
-	}
-	rule := config.StockRule{
-		Name: strings.TrimSpace(r.FormValue("name")), Enabled: checked(r, "enabled"), PushSoldout: checked(r, "push_soldout"),
-		PushNew: checked(r, "push_new"), PushPrice: checked(r, "push_price"),
-		Merchants: slices.Compact(merchants), Products: products,
-	}
-	if len(rule.Merchants)+len(rule.Products) == 0 {
-		s.flash(w, false, "至少要选一个商家或套餐")
-		return
-	}
-	// 名称留空，或仍是按旧选择自动生成的名称（用户没改过）时，按新的选择重新命名；自己起的名字保持不变。
-	if id != "new" {
-		cfg := s.App.Config()
-		if i, ok := cfg.StockRule(id); ok && rule.Name == s.defaultStockRuleName(cfg.StockRules[i]) {
-			rule.Name = ""
-		}
-	}
-	if rule.Name == "" {
-		rule.Name = s.defaultStockRuleName(rule)
-	}
-	_, err := s.App.UpdateConfig(r.Context(), func(c *config.Config) error {
-		if id == "new" {
-			rule.ID = config.NewRuleID()
-			c.StockRules = append(c.StockRules, rule)
-			return nil
-		}
-		i, ok := c.StockRule(id)
-		if !ok {
-			return errNoRule
-		}
-		rule.ID = id
-		c.StockRules[i] = rule
-		return nil
-	})
-	if err != nil {
-		s.flash(w, false, err.Error())
-		return
-	}
-	s.App.Log("info", "web", "已保存补货规则："+rule.Name)
-	redirect(w, r, "/stock")
-}
-
-// defaultStockRuleName 用户没填名称时按所选内容起名，如“DMIT 整家”“DMIT 3 款”“DMIT、BWH 整家”。
-func (s *Server) defaultStockRuleName(r config.StockRule) string {
-	switch {
-	case len(r.Merchants) == 0 && len(r.Products) == 0:
-		return "未选择内容"
-	case len(r.Merchants) == 1 && len(r.Products) == 0:
-		return s.App.MerchantName(r.Merchants[0]) + " 整家"
-	case len(r.Merchants) <= 3 && len(r.Products) == 0:
-		names := make([]string, len(r.Merchants))
-		for i, m := range r.Merchants {
-			names[i] = s.App.MerchantName(m)
-		}
-		return strings.Join(names, "、") + " 整家"
-	case len(r.Merchants) == 0 && len(r.Products) > 0:
-		m := config.ProductMerchant(r.Products[0])
-		same := !slices.ContainsFunc(r.Products, func(p string) bool { return config.ProductMerchant(p) != m })
-		if same {
-			return fmt.Sprintf("%s %d 款", s.App.MerchantName(m), len(r.Products))
-		}
-	case len(r.Products) == 0:
-		return fmt.Sprintf("%d 家商家整家", len(r.Merchants))
-	}
-	if len(r.Merchants) == 0 {
-		return fmt.Sprintf("%d 款套餐", len(r.Products))
-	}
-	return fmt.Sprintf("%d 家商家、%d 款套餐", len(r.Merchants), len(r.Products))
-}
-
 // stockRefresh 手动刷新目录（两次上游请求）。
 func (s *Server) stockRefresh(w http.ResponseWriter, r *http.Request) {
 	if err := s.App.RefreshCatalog(r.Context()); err != nil {
@@ -578,7 +413,7 @@ func parseStockQuery(r *http.Request) store.StockQuery {
 	}
 }
 
-// stockHistory 补货历史：默认只看已推送的，可切换到未推送、规则外或全部，按商家、类型、关键词筛选。
+// stockHistory 补货历史：默认只看已推送的，可切换到未推送、订阅外或全部，按商家、类型、关键词筛选。
 func (s *Server) stockHistory(w http.ResponseWriter, r *http.Request) {
 	q := parseStockQuery(r)
 	events, total, err := s.App.Store.ListStockEvents(r.Context(), q)
@@ -623,61 +458,38 @@ func (s *Server) stockDelete(w http.ResponseWriter, r *http.Request) {
 	s.deleted(w, n)
 }
 
-// ---- 规则开关与删除（文章、补货共用） ----
+// ---- 文章规则开关与删除 ----
 
 var errNoRule = errors.New("规则不存在，可能已被删除")
 
 // ruleToggle 启用 / 停用一条规则，返回更新后的开关。
 func (s *Server) ruleToggle(w http.ResponseWriter, r *http.Request) {
-	kind, id := r.PathValue("kind"), r.PathValue("id")
+	id := r.PathValue("id")
 	var on bool
 	_, err := s.App.UpdateConfig(r.Context(), func(c *config.Config) error {
-		switch kind {
-		case "item":
-			i, ok := c.ItemRule(id)
-			if !ok {
-				return errNoRule
-			}
-			c.ItemRules[i].Enabled = !c.ItemRules[i].Enabled
-			on = c.ItemRules[i].Enabled
-		case "stock":
-			i, ok := c.StockRule(id)
-			if !ok {
-				return errNoRule
-			}
-			c.StockRules[i].Enabled = !c.StockRules[i].Enabled
-			on = c.StockRules[i].Enabled
-		default:
+		i, ok := c.ItemRule(id)
+		if !ok {
 			return errNoRule
 		}
+		c.ItemRules[i].Enabled = !c.ItemRules[i].Enabled
+		on = c.ItemRules[i].Enabled
 		return nil
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	s.render(w, "rule-toggle", map[string]any{"Kind": kind, "ID": id, "On": on})
+	s.render(w, "rule-toggle", map[string]any{"Kind": "item", "ID": id, "On": on})
 }
 
 func (s *Server) ruleDelete(w http.ResponseWriter, r *http.Request) {
-	kind, id := r.PathValue("kind"), r.PathValue("id")
+	id := r.PathValue("id")
 	_, err := s.App.UpdateConfig(r.Context(), func(c *config.Config) error {
-		switch kind {
-		case "item":
-			i, ok := c.ItemRule(id)
-			if !ok {
-				return errNoRule
-			}
-			c.ItemRules = slices.Delete(c.ItemRules, i, i+1)
-		case "stock":
-			i, ok := c.StockRule(id)
-			if !ok {
-				return errNoRule
-			}
-			c.StockRules = slices.Delete(c.StockRules, i, i+1)
-		default:
+		i, ok := c.ItemRule(id)
+		if !ok {
 			return errNoRule
 		}
+		c.ItemRules = slices.Delete(c.ItemRules, i, i+1)
 		return nil
 	})
 	if err != nil {
@@ -766,6 +578,9 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.App.Log("info", "web", "已保存设置："+section)
+	if section == "stock" || section == "exchange" {
+		w.Header().Set("HX-Refresh", "true")
+	}
 	if section == "digest" {
 		if next := s.App.NextDigest(); !next.IsZero() {
 			s.flash(w, true, "已保存，下次生成 "+next.In(app.CST).Format("01-02 15:04"))
@@ -840,6 +655,15 @@ func applySettings(cfg *config.Config, section string, r *http.Request) error {
 		cfg.Stock.CooldownMin = pi("cooldown_min")
 		cfg.Stock.StaleMin = pi("stale_min")
 		cfg.Stock.KeepDays = pi("keep_days")
+		cfg.Subscription.PushRestock = checked(r, "push_restock")
+		cfg.Subscription.PushNew = checked(r, "push_new")
+		cfg.Subscription.PushPrice = checked(r, "push_price")
+		cfg.Subscription.PushSoldout = checked(r, "push_soldout")
+	case "exchange":
+		cfg.Stock.Exchange.PushNew = checked(r, "push_new")
+		cfg.Stock.Exchange.PushPrice = checked(r, "push_price")
+		cfg.Stock.Exchange.PushSoldout = checked(r, "push_soldout")
+		cfg.Stock.Exchange.NotifyAuth = checked(r, "notify_auth")
 		cfg.Stock.Exchange.Enabled = checked(r, "exchange_enabled")
 		// 令牌和 AI Key 一样不回显到页面：留空表示保持已保存的令牌不变。
 		if t := strings.TrimSpace(r.FormValue("exchange_token")); t != "" {
@@ -849,11 +673,18 @@ func applySettings(cfg *config.Config, section string, r *http.Request) error {
 			cfg.Stock.Exchange.IntervalSec = pi("exchange_interval")
 		}
 	case "feeds":
-		// 三个来源的开关与轮询间隔放在同一张表单里。
+		// 各来源的开关、轮询间隔与文章时效一起保存。
 		for _, id := range config.FeedIDs {
 			f := cfg.Feeds[id]
 			f.Enabled = checked(r, id+"_enabled")
 			f.IntervalSec = pi(id + "_interval")
+			if key := id + "_max_age_hours"; r.Form.Has(key) {
+				hours, err := strconv.Atoi(strings.TrimSpace(r.FormValue(key)))
+				if err != nil {
+					return fmt.Errorf("文章时效请填写 0–720 之间的整数")
+				}
+				f.MaxAgeHours = hours
+			}
 			cfg.Feeds[id] = f
 		}
 		cfg.ItemKeepDays = pi("keep_days")
@@ -890,22 +721,22 @@ func (s *Server) testAI(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) runNow(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	// 补货事件的轮询完全由启用的补货规则驱动，没有规则时触发只是空转，直接说明原因。
+	// 补货事件的轮询完全由匹配的订阅驱动，没有订阅时触发只是空转，直接说明原因。
 	if id == "stock" {
 		cfg := s.App.Config()
 		if !cfg.Stock.Enabled {
 			s.flash(w, false, "补货监控已关闭，先在「补货」页打开总开关")
 			return
 		}
-		if len(cfg.EventMerchants()) == 0 {
-			s.flash(w, false, "还没有启用的补货规则，先到「补货」页新建一条")
+		if len(s.App.StockPingMerchants()) == 0 {
+			s.flash(w, false, "暂无匹配的商家，请检查补货订阅")
 			return
 		}
 	}
 	if id == "exchange" {
 		cfg := s.App.Config()
 		if !cfg.Stock.Exchange.Enabled {
-			s.flash(w, false, "交易所监控未开启，先在「补货」页的补货设置里打开")
+			s.flash(w, false, "交易所监控未开启，先在「补货 → DataWave 交易所」里打开")
 			return
 		}
 		if strings.TrimSpace(cfg.Stock.Exchange.Token) == "" {
@@ -913,13 +744,16 @@ func (s *Server) runNow(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if id == "exchange" {
+		w.Header().Set("HX-Trigger", "exchange-refresh")
+	}
 	s.App.Wake(id)
 	s.flash(w, true, "已触发")
 }
 
 // statusRows 返回总览页接口状态表的行，来源状态变化时由前端局部刷新。
 func (s *Server) statusRows(w http.ResponseWriter, r *http.Request) {
-	s.render(w, "status-rows", map[string]any{"Statuses": s.App.Statuses(), "Cfg": s.App.Config()})
+	s.render(w, "status-rows", map[string]any{"Listening": s.App.StockPingMerchants(), "Statuses": s.App.Statuses(), "Cfg": s.App.Config()})
 }
 
 // ---- SSE ----

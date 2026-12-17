@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 // 用户把自己名下的云主机挂出来卖，页面本身是 console 的一部分，接口在 prod-api 下，
 // 需要登录令牌（cookie 里的 DataWave_token，RuoYi 的 JWT）。
 // 这里只读列表，不做任何交易操作。
+
+var ErrDataWaveAuth = errors.New("DataWave 登录令牌已失效或无权限")
 
 const DataWaveBase = "https://datawave.sh"
 
@@ -130,7 +133,7 @@ func (d *DataWave) page(ctx context.Context, base, token string, page int) ([]Da
 		// 403 也可能是 Cloudflare 拦截页：只有返回 JSON 里的鉴权提示才归因到令牌，
 		// 否则提示网络侧拦截，避免用户反复换令牌却无效。
 		if bytes.Contains(body, []byte("认证失败")) || resp.StatusCode == http.StatusUnauthorized {
-			return nil, 0, fmt.Errorf("DataWave 登录令牌无效或已失效（HTTP %d），请在补货设置里重新填写", resp.StatusCode)
+			return nil, 0, fmt.Errorf("%w（HTTP %d），请在「DataWave 交易所」页重新填写", ErrDataWaveAuth, resp.StatusCode)
 		}
 		return nil, 0, fmt.Errorf("DataWave 交易所请求被拦截（HTTP %d），可能是 Cloudflare 或出口 IP 问题", resp.StatusCode)
 	default:
@@ -149,7 +152,7 @@ func (d *DataWave) page(ctx context.Context, base, token string, page int) ([]Da
 	switch r.Code {
 	case "", "200": // 旧版列表不带 code
 	case "401", "403":
-		return nil, 0, fmt.Errorf("DataWave 登录令牌已失效或无权限（业务码 %s），请在补货设置里重新填写", r.Code)
+		return nil, 0, fmt.Errorf("%w（业务码 %s），请在「DataWave 交易所」页重新填写", ErrDataWaveAuth, r.Code)
 	default:
 		return nil, 0, fmt.Errorf("DataWave 交易所查询失败（业务码 %s）", r.Code)
 	}

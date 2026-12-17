@@ -132,6 +132,32 @@ func TestPollFeedAgeBySource(t *testing.T) {
 	}
 }
 
+func TestFeedAgeChange(t *testing.T) {
+	a, m := newTestApp(t)
+	withNodeSeekRule(t, a, true)
+	ctx := context.Background()
+	items := []source.Item{}
+	f := testFeed(&items)
+	for i, hours := range []int{0, 1, 0} {
+		cfg := a.Config().Clone()
+		feed := cfg.Feeds[f.ID]
+		feed.MaxAgeHours = hours
+		cfg.Feeds[f.ID] = feed
+		if err := a.SaveConfig(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+		title := []string{"首次补货", "过期补货", "不限补货"}[i]
+		age := []time.Duration{time.Hour, 2 * time.Hour, 800 * time.Hour}[i]
+		items = append(items, source.Item{GUID: title, Title: title, Published: time.Now().Add(-age)})
+		if err := a.PollFeed(ctx, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := m.sent(); len(got) != 1 || got[0] != "不限补货" {
+		t.Fatalf("调整时效不应补推基线或已处理文章: %v", got)
+	}
+}
+
 func TestPollFeedPushOff(t *testing.T) {
 	a, m := newTestApp(t)
 	withNodeSeekRule(t, a, false) // 命中但不单条推送

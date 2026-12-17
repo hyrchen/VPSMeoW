@@ -106,43 +106,65 @@ func TestMatchRules(t *testing.T) {
 }
 
 func TestMatchStock(t *testing.T) {
-	ev := source.StockEvent{Type: "restock", ID: "dmit:1", Merchant: "dmit", Product: source.Product{ID: "dmit:1", Merchant: "dmit"}}
-	soldout := ev
-	soldout.Type = "soldout"
-	price := ev
-	price.Type = "price"
-	r := func(enabled, soldout bool, merchants, products []string) config.StockRule {
-		return config.StockRule{ID: "x", Name: "规则", Enabled: enabled, Merchants: merchants, Products: products, PushSoldout: soldout}
-	}
-	priceRule := func(push bool, merchants []string) config.StockRule {
-		return config.StockRule{ID: "p", Name: "价格规则", Enabled: true, Merchants: merchants, PushPrice: push}
-	}
-	// matched：规则是否覆盖（决定“规则涉及 / 规则外”）；push：是否推送。两者分开判断。
-	cases := []struct {
-		name    string
-		rules   []config.StockRule
-		ev      source.StockEvent
-		matched bool
-		push    bool
-		picked  bool
+	ev := source.StockEvent{ID: "dmit:1", Merchant: "dmit", Product: source.Product{ID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT Cloud", Line: "premium", Name: "LAX", SpecText: "2C4G"}}
+	whole := config.StockSubscription{Merchants: []string{"dmit"}, PushRestock: true, PushNew: true}
+	single := config.StockSubscription{Products: []string{"dmit:1"}, PushRestock: true, PushSoldout: true, PushPrice: true}
+	series := config.StockSubscription{Series: []config.StockSeries{{Merchant: "dmit", Line: "premium"}}, PushRestock: true, PushNew: true}
+	for _, tc := range []struct {
+		name, kind            string
+		sub                   config.StockSubscription
+		matched, push, picked bool
 	}{
-		{"没有规则不推送", nil, ev, false, false, false},
-		{"整家规则", []config.StockRule{r(true, false, []string{"dmit"}, nil)}, ev, true, true, false},
-		{"停用的规则不生效", []config.StockRule{r(false, false, []string{"dmit"}, nil)}, ev, false, false, false},
-		{"其他商家", []config.StockRule{r(true, false, []string{"vmiss"}, nil)}, ev, false, false, false},
-		{"选中该套餐", []config.StockRule{r(true, false, nil, []string{"dmit:1"})}, ev, true, true, true},
-		{"选中同商家其他套餐", []config.StockRule{r(true, false, nil, []string{"dmit:2"})}, ev, false, false, false},
-		{"售罄默认不推但仍属规则涉及", []config.StockRule{r(true, false, nil, []string{"dmit:1"})}, soldout, true, false, true},
-		{"售罄开启后推送", []config.StockRule{r(true, true, nil, []string{"dmit:1"})}, soldout, true, true, true},
-		{"改价默认不推但仍属规则涉及", []config.StockRule{priceRule(false, []string{"dmit"})}, price, true, false, false},
-		{"改价开启后推送", []config.StockRule{priceRule(true, []string{"dmit"})}, price, true, true, false},
-		{"改价不在规则内", []config.StockRule{priceRule(true, []string{"vmiss"})}, price, false, false, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if m := MatchStock(c.ev, c.rules); m.Matched != c.matched || m.Push != c.push || m.Picked != c.picked {
-				t.Errorf("得到 %+v，期望 matched=%v push=%v picked=%v", m, c.matched, c.push, c.picked)
+		{"未订阅", "restock", config.StockSubscription{}, false, false, false},
+		{"整家补货", "restock", whole, true, true, false},
+		{"只记录补货", "restock", config.StockSubscription{Merchants: whole.Merchants}, true, false, false},
+		{"其他商家", "restock", config.StockSubscription{Merchants: []string{"vmiss"}, PushRestock: true}, false, false, false},
+		{"套餐补货", "restock", single, true, true, true},
+		{"其他套餐", "restock", config.StockSubscription{Products: []string{"dmit:2"}, PushRestock: true}, false, false, false},
+		{"售罄仅记录", "soldout", whole, true, false, false},
+		{"售罄推送", "soldout", single, true, true, true},
+		{"改价仅记录", "price", whole, true, false, false},
+		{"改价推送", "price", single, true, true, true},
+		{"系列补货", "restock", series, true, true, false},
+		{"同商家其他系列", "restock", config.StockSubscription{Series: []config.StockSeries{{Merchant: "dmit", Line: "other"}}, PushRestock: true}, false, false, false},
+		{"其他商家同名系列", "restock", config.StockSubscription{Series: []config.StockSeries{{Merchant: "vmiss", Line: "premium"}}, PushRestock: true}, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Defaults()
+			cfg.Subscription = tc.sub
+			e := ev
+			e.Type = tc.kind
+			if m := MatchStock(e, cfg); m.Matched != tc.matched || m.Push != tc.push || m.Picked != tc.picked {
+				t.Errorf("得到 %+v，期望 matched=%v push=%v picked=%v", m, tc.matched, tc.push, tc.picked)
 			}
 		})
+	}
+	ev.Type = "restock"
+	for _, key := range []string{"CloUD", "PremIum", "laX", "2c4g"} {
+		cfg := config.Defaults()
+		cfg.Subscription.Keywords = []string{"无关", key}
+		if m := MatchStock(ev, cfg); !m.Matched || !m.Push {
+			t.Errorf("关键词 %q 未按 OR 忽略大小写匹配：%+v", key, m)
+		}
+	}
+}
+
+func TestExchangeIndependentOfStockPing(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Subscription.Keywords = []string{"LAX"}
+	cfg.Subscription.PushPrice = true
+	ev := source.StockEvent{Type: "price", Merchant: config.ExchangeMerchant, ID: config.ExchangeMerchant + ":1", Product: source.Product{Merchant: config.ExchangeMerchant, ID: config.ExchangeMerchant + ":1", Name: "LAX"}}
+	if m := MatchStock(ev, cfg); m.Matched || m.Push {
+		t.Fatalf("普通订阅不能匹配交易所: %+v", m)
+	}
+	cfg.Stock.Exchange.Enabled = true
+	cfg.Stock.Exchange.PushPrice = false
+	if m := MatchStock(ev, cfg); !m.Matched || m.Push {
+		t.Fatalf("交易所关闭改价推送时只记录: %+v", m)
+	}
+	cfg.Stock.Enabled = false
+	cfg.Stock.Exchange.PushPrice = true
+	if m := MatchStock(ev, cfg); !m.Matched || !m.Push {
+		t.Fatalf("交易所不受普通商家总开关影响: %+v", m)
 	}
 }

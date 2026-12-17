@@ -30,7 +30,7 @@ type StockEvent struct {
 	InStock     bool
 	Matched     bool
 	MatchReason string
-	// Picked：补货规则里单独选中了这款套餐（不是整家选中），推送时不与同商家其他套餐合并。
+	// Picked：单独订阅了这款套餐，推送时不与同商家其他套餐合并。
 	Picked     bool
 	PushStatus string
 	PushError  string

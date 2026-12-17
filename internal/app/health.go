@@ -55,7 +55,7 @@ func (a *App) allSourcesRan() bool {
 		var enabled bool
 		switch s.ID {
 		case "stock":
-			enabled = len(cfg.StockPingMerchants()) > 0
+			enabled = len(a.stockPingMerchants(cfg)) > 0
 		case "exchange":
 			enabled = cfg.Stock.Exchange.Enabled
 		default:
@@ -111,13 +111,8 @@ func (a *App) healthSummary() string {
 	lines := []string{strings.Join(parts, " · ")}
 	lines = append(lines, errs...)
 	if cfg.Stock.Enabled {
-		on := 0
-		for _, r := range cfg.StockRules {
-			if r.Enabled {
-				on++
-			}
-		}
-		lines = append(lines, fmt.Sprintf("补货：%d 条规则启用，监听 %d 家商家", on, len(cfg.EventMerchants())))
+		sub := cfg.Subscription
+		lines = append(lines, fmt.Sprintf("补货：整家 %d、系列 %d、单款 %d、关键词 %d，监听 %d 家商家", len(sub.Merchants), len(sub.Series), len(sub.Products), len(sub.Keywords), len(a.stockPingMerchants(cfg))))
 	} else {
 		lines = append(lines, "补货：未开启")
 	}

@@ -58,13 +58,13 @@ func priceEvents(t *testing.T, a *App, ctx context.Context) []*store.StockEvent 
 	return events
 }
 
-// 同一 SKU 改价：记录旧价与新价，规则开启“价格变动也推送”时推送，否则只记录。
+// 同一 SKU 改价：记录旧价与新价，开启价格变动推送时推送，否则只记录。
 // 计费周期变化（月付改年付）金额不可比，不算改价；未订阅商家改价不记录。
 func TestPriceChangeRecordsAndPushes(t *testing.T) {
 	a, m := newTestApp(t)
 	ctx := context.Background()
 	cfg := a.Config().Clone()
-	cfg.StockRules = []config.StockRule{{ID: "r1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}}}
+	cfg.Subscription = config.StockSubscription{Merchants: []string{"dmit"}, PushRestock: true}
 	if err := a.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -99,14 +99,14 @@ func TestPriceChangeRecordsAndPushes(t *testing.T) {
 	if events[0].OldPrice != "¥100/月" || events[0].Price != "¥90/月" || events[0].PushStatus != store.PushNone {
 		t.Errorf("改价记录字段 = %+v", events[0])
 	}
-	// 规则覆盖了这款套餐，只是没开价格推送：应属“规则涉及”（matched=1），而不是“规则外”。
+	// 已订阅该套餐但没开价格推送，仍应标记为已匹配。
 	if !events[0].Matched || !strings.Contains(events[0].MatchReason, "价格变动不推送") {
 		t.Errorf("未开启开关时应命中但标注不推送: %+v", events[0])
 	}
 
 	// 开启开关后：降价与涨价都推，标题带方向。
 	cfg = a.Config().Clone()
-	cfg.StockRules[0].PushPrice = true
+	cfg.Subscription.PushPrice = true
 	if err := a.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestRefreshWatchedCatchesNewListingAndPrice(t *testing.T) {
 	a, m := newTestApp(t)
 	ctx := context.Background()
 	cfg := a.Config().Clone()
-	cfg.StockRules = []config.StockRule{{ID: "r1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}, PushNew: true, PushPrice: true}}
+	cfg.Subscription = config.StockSubscription{Merchants: []string{"dmit"}, PushRestock: true, PushNew: true, PushPrice: true}
 	if err := a.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}

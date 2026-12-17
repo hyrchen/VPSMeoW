@@ -410,11 +410,13 @@ func ruleFocus(cfg *config.Config) string {
 		}
 		lines = append(lines, "- ["+weight+"] "+r.Name+"（来源 "+focusFeeds(r.Sources)+"；"+focusItemMatch(r)+"）")
 	}
-	for _, r := range cfg.StockRules {
-		if !r.Enabled {
-			continue
+	if cfg.Stock.Enabled {
+		if scope := focusStockScope(cfg.Subscription); scope != "" {
+			lines = append(lines, "- [补货] "+scope)
 		}
-		lines = append(lines, "- [补货] "+r.Name+"（"+focusStockScope(r)+"）")
+	}
+	if cfg.Stock.Exchange.Enabled {
+		lines = append(lines, "- [补货] "+exchangeName)
 	}
 	if len(lines) == 0 {
 		return ""
@@ -477,23 +479,21 @@ func focusItemMatch(r config.ItemRule) string {
 	return strings.Join(parts, "，")
 }
 
-// focusStockScope 说明补货规则盯的范围与推送开关。
-func focusStockScope(r config.StockRule) string {
-	var parts []string
-	if len(r.Merchants) > 0 {
-		parts = append(parts, fmt.Sprintf("%d 家商家整家", len(r.Merchants)))
+// focusStockScope 只描述用户主动选择的范围，不把关键词命中的商家扩大成整家订阅。
+func focusStockScope(r config.StockSubscription) string {
+	var parts, series []string
+	for _, s := range r.Series {
+		series = append(series, s.Merchant+"/"+s.Line)
 	}
-	if len(r.Products) > 0 {
-		parts = append(parts, fmt.Sprintf("%d 款套餐", len(r.Products)))
-	}
-	if r.PushSoldout {
-		parts = append(parts, "售罄也推送")
-	}
-	if r.PushNew {
-		parts = append(parts, "新上架也推送")
-	}
-	if len(parts) == 0 {
-		return "未选择商家与套餐"
+	for _, group := range []struct {
+		name   string
+		values []string
+	}{
+		{"整家", r.Merchants}, {"系列", series}, {"单款", r.Products}, {"关键词", r.Keywords},
+	} {
+		if len(group.values) > 0 {
+			parts = append(parts, group.name+" "+focusList(group.values))
+		}
 	}
 	return strings.Join(parts, "，")
 }

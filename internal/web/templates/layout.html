@@ -13,7 +13,8 @@
 <script src="{{asset "vendor/dropdown-menu.min.js"}}" defer></script>
 <script src="{{asset "vendor/toast.min.js"}}" defer></script>
 <script src="{{asset "htmx.min.js"}}" defer></script>
-<script src="{{asset "theme-liquid.js"}}" defer></script>
+<link rel="stylesheet" href="{{asset "subscriptions.css"}}">
+<script src="{{asset "subscriptions.js"}}" defer></script>
 <script src="{{asset "app.js"}}" defer></script>
 </head>
 <body class="min-h-screen">
@@ -48,7 +49,7 @@
             </div>
           </div>
           <hr role="separator">
-          <a role="menuitem" href="https://github.com/hyrchen/VPSMeoW" target="_blank" rel="noopener noreferrer">{{template "icon" "github"}}GitHub 仓库<span class="ms-auto text-xs text-muted-foreground tabular-nums">{{version}}</span></a>
+          <a role="menuitem" href="https://github.com/hyrchen/VPSMeoW" target="_blank" rel="noopener noreferrer">{{template "icon" "github"}}GitHub 仓库<span class="badge ms-auto rounded-full tabular-nums" data-variant="secondary">{{version}}</span></a>
           <hr role="separator">
           <div role="menuitem" hx-post="/logout" data-variant="destructive">{{template "icon" "log-out"}}退出登录</div>
         </div>
@@ -90,7 +91,7 @@
 {{end}}
 {{define "digests-nav"}}{{template "subnav" (tabs "/digests" "历史" (eq . "history") "/digests/settings" "接口与生成设置" (eq . "settings"))}}{{end}}
 {{define "items-nav"}}{{template "subnav" (tabs "/items" "规则" (eq . "rules") "/items/history" "历史" (eq . "history"))}}{{end}}
-{{define "stock-nav"}}{{template "subnav" (tabs "/stock" "规则" (eq . "rules") "/stock/history" "历史" (eq . "history"))}}{{end}}
+{{define "stock-nav"}}{{template "subnav" (tabs "/stock" "商家订阅" (eq . "merchants") "/stock/mine" "我的订阅" (eq . "mine") "/stock/exchange" "DataWave 交易所" (eq . "exchange") "/stock/history" "历史" (eq . "history"))}}{{end}}
 
 {{/* 用户菜单里的两个弹框：推送设置与修改账号密码。 */}}
 {{define "dialogs"}}

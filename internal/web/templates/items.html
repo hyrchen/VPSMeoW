@@ -103,24 +103,26 @@
 {{end}}
 
 <details class="card group gap-0! py-0!">
-  <summary class="w-full cursor-pointer justify-between px-6 py-5 font-medium"><span>来源设置 <span class="ms-2 text-sm font-normal text-muted-foreground">抓取开关、轮询间隔与保存时间</span></span><span class="transition-transform group-open:rotate-180">{{template "icon" "chevron-down"}}</span></summary>
+  <summary class="w-full cursor-pointer justify-between px-6 py-5 font-medium"><span>来源设置 <span class="ms-2 text-sm font-normal text-muted-foreground">抓取、轮询间隔、文章时效与保存时间</span></span><span class="transition-transform group-open:rotate-180">{{template "icon" "chevron-down"}}</span></summary>
   <form class="form pb-6" hx-post="/settings/feeds" hx-swap="none">
     <section class="px-0!">
       <div class="table-container">
       <table class="table">
-        <thead><tr><th class="ps-6">来源</th><th>抓取</th><th><span class="max-sm:hidden">轮询</span>间隔（秒）</th><th class="pe-6"></th></tr></thead>
+        <thead><tr><th class="ps-6">来源</th><th>抓取</th><th><span class="max-sm:hidden">轮询</span>间隔（秒）</th><th><span class="max-sm:hidden">文章</span>时效（小时）</th><th class="pe-6"></th></tr></thead>
         <tbody>
         {{range .Data.Feeds}}{{$f := index $cfg.Feeds .ID}}{{$d := index (defaults).Feeds .ID}}
         <tr>
           <td class="ps-6"><a class="inline-flex items-center gap-1 font-medium hover:underline" href="{{.HomeURL}}" target="_blank" rel="noopener noreferrer">{{.Name}}{{template "icon" "external"}}</a></td>
           <td><input type="checkbox" role="switch" class="input" name="{{.ID}}_enabled" aria-label="抓取 {{.Name}}" {{if $f.Enabled}}checked{{end}} data-default="{{if $d.Enabled}}on{{end}}"></td>
           <td><span class="inline-flex items-center gap-2"><input class="input h-8 w-20 sm:w-28" name="{{.ID}}_interval" type="number" min="5" max="86400" value="{{$f.IntervalSec}}" data-default="{{$d.IntervalSec}}" aria-label="{{.Name}} 轮询间隔"><span class="text-xs text-muted-foreground max-sm:hidden">默认 {{$d.IntervalSec}}</span></span></td>
+          <td><span class="inline-flex items-center gap-2"><input class="input h-8 w-20 sm:w-28" name="{{.ID}}_max_age_hours" type="number" required min="0" max="720" value="{{$f.MaxAgeHours}}" data-default="{{$d.MaxAgeHours}}" aria-label="{{.Name}} 文章时效（小时）" aria-describedby="it-age-help"><span class="text-xs text-muted-foreground max-sm:hidden">默认 {{$d.MaxAgeHours}}</span></span></td>
           <td class="pe-6 text-end"><button type="button" class="btn" data-variant="outline" data-size="sm" hx-post="/actions/run/{{.ID}}" hx-swap="none" aria-label="立即抓取 {{.Name}}">{{template "icon" "play"}}<span class="max-sm:hidden">立即抓取</span></button></td>
         </tr>
         {{end}}
         </tbody>
       </table>
       </div>
+      <p id="it-age-help" class="mt-2 px-6 text-sm text-muted-foreground">文章时效为 0–720 小时，0 表示不限。新抓取的文章若已超过时效，只记入历史，不推送也不进简报。修改后不重新处理历史文章。</p>
       <div class="field mt-5 max-w-sm px-6"><label for="it-keep">文章保存（天）</label><input type="number" id="it-keep" name="keep_days" min="0" max="365" value="{{$cfg.ItemKeepDays}}" data-default="{{(defaults).ItemKeepDays}}"><p>超过这个天数的文章会自动清理，0 为永久保存。默认 {{(defaults).ItemKeepDays}} 天。</p></div>
     </section>
     <footer class="mt-4 flex items-center gap-2 border-t px-6 pt-4"><button type="submit" class="btn">保存</button><button type="button" class="btn" data-variant="ghost" data-reset-defaults>{{template "icon" "refresh"}}恢复默认</button></footer>

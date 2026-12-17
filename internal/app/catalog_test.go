@@ -16,17 +16,52 @@ import (
 	"github.com/hyrchen/VPSMeoW/internal/store"
 )
 
-// 目录刷新：开启“新上架也推送”的启用规则涉及的商家（整家或其中几款）有新套餐时推送“新上架”；
-// 未开启、规则停用或规则不涉及的商家不推送；新商家按推送设置的总开关推送；首次获取目录不算新增。
+func TestStockPingMerchantsFollowCatalog(t *testing.T) {
+	a, _ := newTestApp(t)
+	cfg := a.Config().Clone()
+	cfg.Subscription = config.StockSubscription{
+		Merchants: []string{"dmit"}, Products: []string{"bwh:1"},
+		Series:   []config.StockSeries{{Merchant: "green", Line: "ssd"}},
+		Keywords: []string{"Premium"}, PushRestock: true,
+	}
+	if err := a.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want ...string) {
+		t.Helper()
+		if got := a.StockPingMerchants(); !slices.Equal(got, want) {
+			t.Fatalf("监听商家 = %v，期望 %v", got, want)
+		}
+	}
+	check("bwh", "dmit", "green")
+	a.catalog.set(&Catalog{Products: []source.Product{
+		{ID: "dmit:1", Merchant: "dmit", Name: "premium"},
+		{ID: "vmiss:2", Merchant: "vmiss", Line: "premium"},
+		{ID: "rn:1", Merchant: "rn", Name: "Lite"},
+		{ID: "datawave:2", Merchant: "datawave", Name: "premium"},
+		{ID: exchangeMerchant + ":1", Merchant: exchangeMerchant, Name: "premium"},
+	}})
+	check("bwh", "datawave", "dmit", "green", "vmiss")
+	a.catalog.set(&Catalog{})
+	check("bwh", "dmit", "green")
+	cfg = a.Config().Clone()
+	cfg.Stock.Enabled = false
+	if err := a.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
+// 目录刷新：整家或系列订阅覆盖新套餐，单款订阅不扩大到其他套餐；
+// 新商家按推送设置的总开关推送；首次获取目录不算新增。
 func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 	a, m := newTestApp(t)
 	ctx := context.Background()
 	cfg := a.Config().Clone()
-	cfg.StockRules = []config.StockRule{
-		{ID: "r1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}, PushNew: true},
-		{ID: "r2", Name: "BWH 1 款", Enabled: true, Products: []string{"bwh:1"}, PushNew: true},
-		{ID: "r3", Name: "停用", Enabled: false, Merchants: []string{"vmiss"}, PushNew: true},
-		{ID: "r4", Name: "RN 整家", Enabled: true, Merchants: []string{"rn"}}, // 未开启新上架推送
+	cfg.Subscription = config.StockSubscription{
+		Merchants: []string{"dmit"}, Products: []string{"rn:1"},
+		Series:  []config.StockSeries{{Merchant: "bwh", Line: "premium"}},
+		PushNew: true,
 	}
 	a.SaveConfig(ctx, cfg)
 
@@ -51,10 +86,10 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 	products = append(products,
 		source.Product{ID: "dmit:2", Merchant: "dmit", Name: "HKG", InStock: true, SpecText: "1C1G"},
 		source.Product{ID: "dmit:3", Merchant: "dmit", Name: "TYO"},
-		source.Product{ID: "bwh:2", Merchant: "bwh", Name: "NEW"},   // 只选了几款的商家，开启了开关：推送
-		source.Product{ID: "vmiss:9", Merchant: "vmiss", Name: "X"}, // 规则停用：不推送
-		source.Product{ID: "rn:5", Merchant: "rn", Name: "R"},       // 规则未开启开关：不推送
-		source.Product{ID: "other:1", Merchant: "other", Name: "O"}, // 规则不涉及：不推送
+		source.Product{ID: "bwh:2", Merchant: "bwh", Name: "NEW", Line: "premium"},   // 订阅的系列
+		source.Product{ID: "vmiss:9", Merchant: "vmiss", Name: "X", Line: "premium"}, // 不同商家的同名系列不推送
+		source.Product{ID: "rn:5", Merchant: "rn", Name: "R"},                        // 仅订阅 rn:1
+		source.Product{ID: "other:1", Merchant: "other", Name: "O"},                  // 未订阅：不推送
 	)
 	if err := a.RefreshCatalog(ctx); err != nil {
 		t.Fatal(err)
@@ -68,7 +103,7 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 	if len(m.sent()) != 2 {
 		t.Error("没有新套餐时不应再推送")
 	}
-	// 新上架记入补货历史：负数序号，已推送，带规则名与上架时的库存状态。
+	// 新上架记入补货历史：负数序号，已推送，带匹配原因与上架时的库存状态。
 	news, _, err := a.Store.ListStockEvents(ctx, store.StockQuery{View: "all", Type: "new"})
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +117,7 @@ func TestRefreshCatalogNotifiesNewProducts(t *testing.T) {
 			hkg = e
 		}
 	}
-	if hkg == nil || !hkg.InStock || hkg.SpecText != "1C1G" || hkg.MatchReason != "DMIT 整家" {
+	if hkg == nil || !hkg.InStock || hkg.SpecText != "1C1G" || !strings.Contains(hkg.MatchReason, "整家") {
 		t.Errorf("新上架字段 = %+v", hkg)
 	}
 	msg := FormatNewProducts([]*store.StockEvent{hkg}, false)

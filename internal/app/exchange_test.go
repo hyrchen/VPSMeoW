@@ -63,8 +63,7 @@ func exchangeListing(id int64, name string, price float64) source.DataWaveListin
 	}
 }
 
-// 交易所挂单接进补货监控：目录里多出“DataWave 交易所”这家商家，新挂单按“新上架”推送，
-// 挂单改价按“价格变动”推送，卖出的挂单从目录移除且不产生事件。
+// 交易所独立监控，共用补货推送与历史；新挂单、改价、售罄各有独立开关。
 func TestExchangeListingsShareStockPipeline(t *testing.T) {
 	a, m := newTestApp(t)
 	ctx := context.Background()
@@ -74,10 +73,8 @@ func TestExchangeListingsShareStockPipeline(t *testing.T) {
 
 	cfg := a.Config().Clone()
 	cfg.Stock.Exchange = config.Exchange{Enabled: true, Token: "tok", IntervalSec: 180}
-	cfg.StockRules = []config.StockRule{{
-		ID: "r1", Name: "DataWave 交易所", Enabled: true, Merchants: []string{exchangeMerchant},
-		PushNew: true, PushPrice: true,
-	}}
+	cfg.Stock.Exchange.PushNew, cfg.Stock.Exchange.PushPrice = true, true
+	cfg.Stock.Enabled = false // 普通商家监控关闭也不应影响交易所
 	if err := a.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +130,7 @@ func TestExchangeListingsShareStockPipeline(t *testing.T) {
 		t.Errorf("应同时推送新挂单与改价: %v", got)
 	}
 
-	// 挂单被买走或撤单 = 售罄：记一条售罄并移出目录。规则没开“售罄也推送”时只记录不推送，
-	// 但仍属“规则涉及”，不会落到“规则外”。
+	// 挂单被买走或撤单 = 售罄：记一条售罄并移出目录。交易所未开售罄推送时只记录。
 	listings = slices.Delete(listings, 0, 1)
 	if err := a.RefreshExchange(ctx); err != nil {
 		t.Fatal(err)
@@ -151,12 +147,12 @@ func TestExchangeListingsShareStockPipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(sold) != 1 || sold[0].ProductID != "dw-exchange:1538" || !sold[0].Matched || sold[0].PushStatus != store.PushNone {
-		t.Fatalf("卖出应记为规则涉及、未推送的售罄: %+v", sold)
+		t.Fatalf("卖出应记为匹配但未推送的售罄: %+v", sold)
 	}
 
 	// 开启“售罄也推送”后，再有挂单卖出就推送 🔴 售罄。
 	cfg = a.Config().Clone()
-	cfg.StockRules[0].PushSoldout = true
+	cfg.Stock.Exchange.PushSoldout = true
 	if err := a.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -200,10 +196,8 @@ func TestExchangeFirstPollSeedsSilently(t *testing.T) {
 
 	cfg := a.Config().Clone()
 	cfg.Stock.Exchange = config.Exchange{Enabled: true, Token: "tok", IntervalSec: 180}
-	cfg.StockRules = []config.StockRule{{
-		ID: "r1", Name: "DataWave 交易所", Enabled: true, Merchants: []string{exchangeMerchant},
-		PushNew: true, PushPrice: true,
-	}}
+	cfg.Stock.Exchange.PushNew, cfg.Stock.Exchange.PushPrice = true, true
+	cfg.Stock.Enabled = false // 普通商家监控关闭也不应影响交易所
 	if err := a.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +244,7 @@ func TestFastRefreshPersistsNewProducts(t *testing.T) {
 	srv := catalogServer(t, &merchants, &products)
 	a.StockPing.Base = srv.URL
 	cfg := a.Config().Clone()
-	cfg.StockRules = []config.StockRule{{ID: "r1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}, PushNew: true}}
+	cfg.Subscription = config.StockSubscription{Merchants: []string{"dmit"}, PushRestock: true, PushNew: true}
 	if err := a.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -295,13 +289,36 @@ func TestExchangeInvalidToken(t *testing.T) {
 	a.DataWave.Base = srv.URL
 	cfg := a.Config().Clone()
 	cfg.Stock.Exchange = config.Exchange{Enabled: true, Token: "wrong", IntervalSec: 180}
-	cfg.StockRules = []config.StockRule{{ID: "r1", Name: "交易所", Enabled: true, Merchants: []string{exchangeMerchant}, PushNew: true}}
 	if err := a.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
 	err := a.RefreshExchange(ctx)
 	if err == nil || !strings.Contains(err.Error(), "令牌") {
 		t.Fatalf("令牌无效应返回可读错误: %v", err)
+	}
+}
+
+// 交易所鉴权提醒受独立开关控制；持续失败不能反复通知，恢复后下次故障应能再次告警。
+func TestExchangeAuthNotifications(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		a, m := newTestApp(t)
+		ctx := context.Background()
+		cfg := a.Config().Clone()
+		cfg.Meow.NotifyErrors = !enabled
+		cfg.Stock.Exchange = config.Exchange{Enabled: true, Token: "wrong", IntervalSec: 180, NotifyAuth: enabled}
+		if err := a.SaveConfig(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+		for i, err := range []error{source.ErrDataWaveAuth, source.ErrDataWaveAuth, nil, source.ErrDataWaveAuth} {
+			a.recordResult(ctx, "exchange", err)
+			want := 0
+			if enabled {
+				want = []int{1, 1, 2, 3}[i]
+			}
+			if got := m.sent(); len(got) != want {
+				t.Fatalf("NotifyAuth=%t 第 %d 次期望累计 %d 条通知，实际 %v", enabled, i+1, want, got)
+			}
+		}
 	}
 }
 
@@ -319,7 +336,6 @@ func TestRefreshCatalogKeepsExchangeProducts(t *testing.T) {
 
 	cfg := a.Config().Clone()
 	cfg.Stock.Exchange = config.Exchange{Enabled: true, Token: "tok", IntervalSec: 180}
-	cfg.StockRules = []config.StockRule{{ID: "r1", Name: "交易所", Enabled: true, Merchants: []string{exchangeMerchant}, PushNew: true}}
 	if err := a.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}

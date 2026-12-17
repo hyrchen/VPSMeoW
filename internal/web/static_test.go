@@ -48,6 +48,16 @@ func TestStaticGzip(t *testing.T) {
 	}
 }
 
+func TestThemeAndVersionMenu(t *testing.T) {
+	_, get, _ := testSession(t)
+	page := get("/")
+	for _, want := range []string{`data-theme-set="system"`, `data-theme-set="light"`, `data-theme-set="dark"`, `GitHub 仓库<span class="badge `, `>v1.7.0</span>`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("用户菜单缺少 %s", want)
+		}
+	}
+}
+
 // 动态页面：支持 gzip 时压缩 HTML，解压后内容完整；204 跳转等无正文响应不压缩。
 func TestHTMLGzip(t *testing.T) {
 	s := newTestServer(t)

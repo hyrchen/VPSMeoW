@@ -1,4 +1,4 @@
-// VPSMeoW 前端交互：站内快速导航、htmx 结果提示、弹框、深浅色、实时更新与补货规则选择器。
+// VPSMeoW 前端交互：站内快速导航、htmx 结果提示、弹框、深浅色、实时更新与补货订阅。
 (function () {
   "use strict";
 
@@ -242,61 +242,20 @@
   });
 
   // ---- 深浅色：localStorage.theme 为 light / dark，缺省跟随系统 ----
-  //
-  // 切换交给 theme-liquid.js 做液体揭示动画（新主题从按钮处流下并涨满视口后提交）；它自己会在
-  // 浏览器不支持 SVG 裁剪或系统要求减少动态效果时直接提交。这里只负责偏好存储、aria-pressed
-  // 和真正应用 html.dark，业务状态与布局都不动。
   var media = window.matchMedia("(prefers-color-scheme: dark)");
-  var liquid = window.liquidTheme;
-  function themePref() {
-    try { return localStorage.getItem("theme") || "system"; } catch (err) { return "system"; }
-  }
-  function prefDark(t) { return t === "dark" || (t === "system" && media.matches); }
-  function markTheme(t) {
+  function applyTheme() {
+    var t = localStorage.getItem("theme") || "system";
+    var dark = t === "dark" || (t === "system" && media.matches);
+    document.documentElement.classList.toggle("dark", dark);
     document.querySelectorAll("[data-theme-set]").forEach(function (el) {
       el.setAttribute("aria-pressed", el.dataset.themeSet === t ? "true" : "false");
     });
   }
-  function applyTheme() {
-    var t = themePref();
-    if (liquid) liquid.finish(); // 有切换正在进行时先收尾，避免系统偏好变化与动画打架
-    document.documentElement.classList.toggle("dark", prefDark(t));
-    markTheme(t);
-  }
-  function commitTheme(dark) { document.documentElement.classList.toggle("dark", dark); }
-  // 减少动态效果或不支持 SVG 裁剪时是瞬时切换，没有任何过程可看，这里补一点轻量反馈：
-  // 按钮回弹一下，并用 aria-live 播报结果（不加动画浮层，免得又引入动效）。
-  var themeLive = null;
-  function announceTheme(text) {
-    if (!themeLive) {
-      themeLive = document.createElement("span");
-      themeLive.setAttribute("aria-live", "polite");
-      themeLive.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap";
-      document.body.appendChild(themeLive);
-    }
-    themeLive.textContent = text;
-  }
-  function themeTap(el, dark) {
-    if (el && el.animate) {
-      try {
-        el.animate([{ transform: "scale(0.92)" }, { transform: "scale(1)" }], { duration: 140, easing: "ease-out" });
-      } catch (err) { /* 不支持 Web Animations 时只保留播报 */ }
-    }
-    announceTheme("已切换到" + (dark ? "深色" : "浅色") + "主题");
-  }
   document.addEventListener("click", function (e) {
     var el = e.target.closest("[data-theme-set]");
     if (!el) return;
-    var t = el.dataset.themeSet;
-    try {
-      if (t === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", t);
-    } catch (err) { /* 隐私模式写不进去时，本次选择照样生效 */ }
-    markTheme(t);
-    var target = prefDark(t);
-    var how = "instant";
-    if (liquid) how = liquid.switchTo(target, el, commitTheme);
-    else commitTheme(target);
-    if (how === "instant") themeTap(el, target);
+    if (el.dataset.themeSet === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", el.dataset.themeSet);
+    applyTheme();
   });
   media.addEventListener("change", applyTheme);
   applyTheme();
@@ -548,172 +507,8 @@
     var passAll = root.querySelector('input[name="pass_all"]');
     var conds = root.querySelector("#conds");
     if (passAll && conds) passAll.addEventListener("change", function () { conds.hidden = passAll.checked; });
-    initPicker(root);
+    window.initSubscriptions(root);
     initDigests(root);
-  }
-
-  // ---- 补货规则表单：商家 → 套餐两级选择 ----
-  //
-  // 页面只带商家行；套餐（两千多款）从 /stock/catalog 取 JSON，展开商家或搜索命中时才渲染。
-  // 单款套餐的选择保存在 picked 里，同步成隐藏字段提交，因此未展开的商家也不会丢选择。
-  function esc(s) {
-    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
-    });
-  }
-  function statusBadge(status, inStock) {
-    if (status === "preorder") return '<span class="badge" data-variant="success">预订</span>';
-    if (inStock) return '<span class="badge" data-variant="success">有货</span>';
-    if (status === "sold_out") return '<span class="badge" data-variant="secondary">售罄</span>';
-    return '<span class="badge" data-variant="outline">未知</span>';
-  }
-  // 部分商家的产品线只是内部编号（如 "28"、"pr"），对人无意义，不展示。与服务端 lineLabel 一致。
-  function lineLabel(line) { return Array.from(line || "").length > 4 ? line : ""; }
-
-  function initPicker(root) {
-    var picker = root.querySelector(".picker-list");
-    if (!picker) return;
-    var search = root.querySelector(".picker-search");
-    var onlyInStock = root.querySelector(".picker-instock");
-    var countEl = root.querySelector(".picker-count");
-    var hidden = root.querySelector(".picker-hidden");
-    var picked = new Set(JSON.parse(picker.dataset.picked || "[]"));
-    var catalog = null; // 商家 ID → [[ID, 名称, 产品线, 配置, 价格, 状态, 有货, 搜索文本], ...]
-    var byID = {};
-    picker.querySelectorAll(".pm").forEach(function (m) { byID[m.dataset.merchant] = m; });
-    var midOf = function (id) { return String(id).split(":")[0]; };
-    var isWhole = function (m) { return !!m && m.querySelector(".pm-check").checked; };
-    var filter = { q: "", stockOnly: false };
-
-    function syncHidden() {
-      var html = "";
-      picked.forEach(function (id) {
-        if (!isWhole(byID[midOf(id)])) html += '<input type="hidden" name="products" value="' + esc(id) + '">';
-      });
-      hidden.innerHTML = html;
-    }
-
-    // 汇总当前选择，并在每个商家行上标出“整家”或“已选 n 款”。
-    function refresh() {
-      var counts = {};
-      picked.forEach(function (id) { var k = midOf(id); counts[k] = (counts[k] || 0) + 1; });
-      var whole = 0, n = 0;
-      Object.keys(byID).forEach(function (k) {
-        var m = byID[k], all = isWhole(m), c = all ? 0 : (counts[k] || 0);
-        m.querySelector(".pm-picked").textContent = all ? "整家" : (c ? "已选 " + c + " 款" : "");
-        m.classList.toggle("has-pick", all || c > 0);
-        if (all) whole++; else n += c;
-      });
-      countEl.textContent = (whole || n) ? "已选 " + whole + " 家整家、" + n + " 款套餐" : "";
-    }
-
-    function rowVisible(r, nameHit) {
-      return (nameHit || r[7].indexOf(filter.q) >= 0) && (!filter.stockOnly || r[6]);
-    }
-    function nameHit(m) {
-      var name = (m.querySelector(".pm-name").textContent + " " + m.dataset.merchant).toLowerCase();
-      return filter.q === "" || name.indexOf(filter.q) >= 0;
-    }
-    // 只处理已渲染的套餐行，行顺序与目录数据一致。
-    function applyRows(m) {
-      var rows = catalog && catalog[m.dataset.merchant];
-      if (!rows || !m.dataset.rendered) return;
-      var hit = nameHit(m);
-      var lis = m.querySelectorAll("li");
-      rows.forEach(function (r, i) { if (lis[i]) lis[i].hidden = !rowVisible(r, hit); });
-    }
-
-    function renderList(m) {
-      if (m.dataset.rendered) return;
-      var ul = m.querySelector("ul");
-      if (!catalog) {
-        ul.innerHTML = '<li class="py-2 ps-9 pe-3 text-sm text-muted-foreground">加载中…</li>';
-        return;
-      }
-      var whole = isWhole(m);
-      var html = "";
-      (catalog[m.dataset.merchant] || []).forEach(function (r) {
-        var label = lineLabel(r[2]);
-        html += '<li' + (r[6] ? " data-instock" : "") + '>' +
-          '<label class="grid cursor-pointer grid-cols-[auto_1fr_auto_auto] items-center gap-x-3 gap-y-0.5 py-2 ps-9 pe-3 text-sm hover:bg-muted/50 sm:grid-cols-[auto_minmax(0,1fr)_14rem_6rem_3.5rem]">' +
-          '<input type="checkbox" class="input pp-check max-sm:row-span-2" value="' + esc(r[0]) + '"' +
-          (whole || picked.has(r[0]) ? " checked" : "") + (whole ? " disabled" : "") + '>' +
-          '<span class="min-w-0 max-sm:col-span-3">' + esc(r[1]) + (label ? ' <span class="text-xs text-muted-foreground">' + esc(label) + "</span>" : "") + "</span>" +
-          '<span class="truncate text-xs text-muted-foreground">' + esc(r[3]) + "</span>" +
-          '<span class="text-end text-xs tabular-nums">' + esc(r[4]) + "</span>" +
-          '<span class="justify-self-end">' + statusBadge(r[5], r[6]) + "</span>" +
-          "</label></li>";
-      });
-      ul.innerHTML = html || '<li class="py-2 ps-9 pe-3 text-sm text-muted-foreground">没有套餐</li>';
-      m.dataset.rendered = "1";
-      applyRows(m);
-    }
-
-    // 搜索：商家名命中时显示整家；只命中套餐时展开该商家并只显示命中的套餐。
-    function applyFilter() {
-      filter.q = (search.value || "").trim().toLowerCase();
-      filter.stockOnly = onlyInStock.checked;
-      Object.keys(byID).forEach(function (k) {
-        var m = byID[k], hit = nameHit(m);
-        var rows = catalog ? catalog[k] || [] : null;
-        var anyItem = rows ? rows.some(function (r) { return rowVisible(r, hit); }) : hit;
-        m.hidden = !(anyItem || (hit && !filter.stockOnly));
-        if (filter.q !== "" && !hit && anyItem) m.open = true;
-        if (m.open) renderList(m);
-        applyRows(m);
-      });
-    }
-
-    // details 的 toggle 不冒泡，在捕获阶段统一处理。
-    picker.addEventListener("toggle", function (e) {
-      if (e.target.classList && e.target.classList.contains("pm") && e.target.open) renderList(e.target);
-    }, true);
-
-    // 勾选商家 = 整家：清掉该商家的单款选择，已渲染的套餐全部打勾并禁用；取消整家则全部取消。
-    picker.addEventListener("change", function (e) {
-      var m = e.target.closest(".pm");
-      if (!m) return;
-      if (e.target.classList.contains("pm-check")) {
-        var mid = m.dataset.merchant;
-        Array.from(picked).forEach(function (id) { if (midOf(id) === mid) picked.delete(id); });
-        m.querySelectorAll(".pp-check").forEach(function (c) { c.checked = e.target.checked; c.disabled = e.target.checked; });
-      } else if (e.target.classList.contains("pp-check")) {
-        if (e.target.checked) picked.add(e.target.value); else picked.delete(e.target.value);
-      }
-      syncHidden();
-      refresh();
-    });
-    // 点商家行上的复选框不要顺带展开 / 收起。
-    picker.addEventListener("click", function (e) {
-      if (e.target.classList.contains("pm-check")) e.stopPropagation();
-    }, true);
-    search.addEventListener("input", applyFilter);
-    onlyInStock.addEventListener("change", applyFilter);
-
-    // 已有部分选择的商家默认展开，方便核对。
-    picked.forEach(function (id) {
-      var m = byID[midOf(id)];
-      if (m && !isWhole(m)) m.open = true;
-    });
-    syncHidden();
-    refresh();
-
-    fetch(picker.dataset.catalog, { credentials: "same-origin" })
-      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-      .then(function (data) {
-        Object.keys(data).forEach(function (k) {
-          data[k].forEach(function (r) { r[7] = (r[1] + " " + r[2] + " " + r[3]).toLowerCase(); });
-        });
-        catalog = data;
-        picker.querySelectorAll(".pm[open]").forEach(function (m) { delete m.dataset.rendered; renderList(m); });
-        applyFilter();
-      })
-      .catch(function () {
-        toast("error", "套餐列表加载失败，请刷新重试");
-        picker.querySelectorAll(".pm[open] ul").forEach(function (ul) {
-          ul.innerHTML = '<li class="py-2 ps-9 pe-3 text-sm text-destructive">加载失败，请刷新重试</li>';
-        });
-      });
   }
 
   initPage(document.getElementById("main") || document.body);

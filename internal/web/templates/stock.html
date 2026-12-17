@@ -1,149 +1,103 @@
-{{define "product-status"}}{{if eq .Status "preorder"}}<span class="badge" data-variant="success">预订</span>{{else if .InStock}}<span class="badge" data-variant="success">有货</span>{{else if eq .Status "sold_out"}}<span class="badge" data-variant="secondary">售罄</span>{{else}}<span class="badge" data-variant="outline">未知</span>{{end}}{{end}}
-
-{{define "stock-rules"}}{{template "head" .}}
-{{$cfg := .Cfg}}
-{{with .Data}}
-<div class="mb-6 flex flex-wrap items-end justify-between gap-4">
+{{define "stock-subscriptions"}}{{template "head" .}}
+{{$cfg := .Cfg}}{{$dw := .Cfg.Stock.Exchange}}{{$exchange := eq .Tab "exchange"}}
+<div class="sub-heading mb-6 flex flex-wrap items-end justify-between gap-4">
   <div class="space-y-1">
     <h1 class="text-2xl font-semibold tracking-tight">补货</h1>
-    <p class="text-sm text-muted-foreground">每条规则选一整家商家，或其中几款套餐。补货事件落在任意一条启用的规则里就推送。</p>
+    <p class="text-sm text-muted-foreground">{{if $exchange}}单独监控 DataWave 二手挂单，不受商家订阅影响。{{else if eq .Tab "mine"}}查看和管理已订阅的商家、系列、套餐与关键词。{{else}}选择商家，再订阅整家、系列或单款套餐。订阅变更自动保存。{{end}}</p>
   </div>
-  <a class="btn" href="/stock/rules/new">{{template "icon" "plus"}}新建规则</a>
+  <button type="button" class="btn" data-variant="outline" data-open="stock-settings">{{template "icon" "settings"}}{{if $exchange}}交易所设置{{else}}补货设置{{end}}</button>
 </div>
-{{template "stock-nav" $.Tab}}
-
-{{if not $cfg.Stock.Enabled}}<div class="alert mb-4" role="status">{{template "icon" "alert"}}<h2>补货监控已停用</h2><section>规则暂不生效。在下方“补货设置”里开启。</section></div>{{end}}
-<div class="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm text-muted-foreground">
-  <div>
-    <p class="flex items-center gap-2"><span class="dot" data-state="{{if .Listening}}ok{{end}}"></span>{{if .Listening}}StockPing 正在监听 {{len .Listening}} 家商家的补货事件。{{else}}没有启用的 StockPing 规则，暂不请求补货事件。{{end}}</p>
-    {{$hasRule := .ExchangeRule}}
-    {{with .Exchange}}<p class="flex items-center gap-2"><span class="dot" data-state="{{if .LastError}}bad{{else if not .LastOK.IsZero}}ok{{end}}"></span>DataWave 交易所：{{if .LastError}}{{.LastError}}{{else if .LastOK.IsZero}}等待首次同步{{else}}在售 {{.LastTotal}} 条{{end}}{{if and $cfg.Stock.Enabled (not $hasRule)}}；尚未启用交易所补货规则，不会推送挂单。{{end}}</p>{{end}}
-  </div>
-  <span class="flex items-center gap-1 text-xs">商家目录每 30 分钟全量更新，启用规则涉及的商家每 5 分钟快刷一次{{if .FetchedAt}}；全量上次 {{ago .FetchedAt}}{{end}}
-    <button type="button" class="btn" data-variant="ghost" data-size="sm" hx-post="/stock/refresh" hx-swap="none">{{template "icon" "refresh"}}立即更新</button></span>
-</div>
-
-{{if $cfg.StockRules}}
-<div class="item-group gap-0! mb-6 overflow-hidden [&>hr]:my-0! rounded-xl border bg-card">
-{{range $i, $r := $cfg.StockRules}}{{if $i}}<hr>{{end}}
-  <div class="item rounded-none border-0{{if not .Enabled}} opacity-60{{end}}" data-size="sm" id="rule-{{.ID}}">
-    {{template "rule-toggle" (dict "Kind" "stock" "ID" .ID "On" .Enabled)}}
-    <section class="min-w-0">
-      <h3><a class="hover:underline" href="/stock/rules/{{.ID}}">{{.Name}}</a></h3>
-    </section>
-    <aside class="gap-2">
-      {{if .PushSoldout}}<span class="badge max-sm:hidden" data-variant="outline">售罄也推送</span>{{end}}
-      {{if .PushNew}}<span class="badge max-sm:hidden" data-variant="outline">新上架也推送</span>{{end}}
-      {{if .PushPrice}}<span class="badge max-sm:hidden" data-variant="outline">价格变动也推送</span>{{end}}
-      <a class="btn" data-variant="ghost" data-size="icon-sm" href="/stock/rules/{{.ID}}" aria-label="编辑「{{.Name}}」">{{template "icon" "pencil"}}</a>
-      <button type="button" class="btn" data-variant="ghost" data-size="icon-sm" aria-label="删除「{{.Name}}」" hx-post="/rules/stock/{{.ID}}/delete" hx-target="closest .item" hx-swap="outerHTML" hx-confirm="删除规则「{{.Name}}」？">{{template "icon" "trash"}}</button>
-    </aside>
-  </div>
-{{end}}
-</div>
-{{else}}
-<div class="mb-6">{{template "empty" (dict "Icon" "package" "Title" "还没有补货规则" "Desc" "新建一条规则，选一家商家或其中几款套餐。" "Href" "/stock/rules/new" "Action" "新建规则")}}</div>
-{{end}}
-
-<details class="card group gap-0! py-0!">
-  <summary class="w-full cursor-pointer justify-between px-6 py-5 font-medium"><span>补货设置 <span class="ms-2 text-sm font-normal text-muted-foreground">总开关、新商家提醒、冷却、时效与保存时间</span></span><span class="transition-transform group-open:rotate-180">{{template "icon" "chevron-down"}}</span></summary>
-  <form class="form px-6 pb-6" hx-post="/settings/stock" hx-swap="none">
-    <section class="grid gap-5 px-0!">
-      {{template "switch-field" (dict "Name" "enabled" "Label" "启用补货监控" "On" $cfg.Stock.Enabled)}}
-      {{template "switch-field" (dict "Name" "notify_new_merchants" "Label" "有新商家时推送" "Desc" "StockPing 新收录商家时推送一条，不需要补货规则；关闭时只记入历史。" "On" $cfg.Stock.NotifyNewMerchants "Default" (defaults).Stock.NotifyNewMerchants)}}
+{{template "stock-nav" .Tab}}
+<div class="subs" data-subscriptions="{{.Tab}}">
+  <dialog class="dialog w-full sm:max-w-lg" id="stock-settings" aria-labelledby="stock-settings-title">
+    <div>
+      <header><h2 id="stock-settings-title">{{if $exchange}}交易所设置{{else}}补货设置{{end}}</h2></header>
+      <section>
+        <form id="stock-preferences" class="form grid gap-5" hx-post="{{if $exchange}}/settings/exchange{{else}}/settings/stock{{end}}" hx-swap="none">
+          {{if $exchange}}
+          {{template "switch-field" (dict "Name" "exchange_enabled" "Label" "监控 DataWave 交易所" "On" $dw.Enabled "Default" (defaults).Stock.Exchange.Enabled)}}
+          <div class="field"><label for="st-dw-token">交易所令牌</label><input type="password" id="st-dw-token" name="exchange_token" placeholder="{{if $dw.Token}}已加密保存，留空不修改{{else}}Cookie 里的 DataWave_token{{end}}" autocomplete="off"><p>登录 datawave.sh 后填写 Cookie 中的 DataWave_token。令牌失效时需重新获取。</p></div>
+          <div class="field"><label for="st-dw-interval">刷新间隔（秒）</label><input type="number" id="st-dw-interval" name="exchange_interval" min="60" max="3600" required value="{{$dw.IntervalSec}}" data-default="{{(defaults).Stock.Exchange.IntervalSec}}"><p>60–3600 秒，默认 {{(defaults).Stock.Exchange.IntervalSec}} 秒。</p></div>
+          {{template "switch-field" (dict "Name" "push_new" "Label" "新挂单推送" "On" $dw.PushNew "Default" (defaults).Stock.Exchange.PushNew)}}
+          {{template "switch-field" (dict "Name" "push_price" "Label" "价格变动推送" "On" $dw.PushPrice "Default" (defaults).Stock.Exchange.PushPrice)}}
+          {{template "switch-field" (dict "Name" "push_soldout" "Label" "售罄推送" "Desc" "挂单已售出或卖家撤单时通知。" "On" $dw.PushSoldout "Default" (defaults).Stock.Exchange.PushSoldout)}}
+          {{template "switch-field" (dict "Name" "notify_auth" "Label" "令牌失效提醒" "On" $dw.NotifyAuth "Default" (defaults).Stock.Exchange.NotifyAuth)}}
+          {{else}}
+          {{template "switch-field" (dict "Name" "enabled" "Label" "启用补货监控" "Desc" "仅控制 StockPing 订阅，不影响 DataWave 交易所。" "On" $cfg.Stock.Enabled)}}
+          {{template "switch-field" (dict "Name" "push_restock" "Label" "补货推送" "On" $cfg.Subscription.PushRestock "Default" (defaults).Subscription.PushRestock)}}
+          {{template "switch-field" (dict "Name" "push_soldout" "Label" "售罄推送" "On" $cfg.Subscription.PushSoldout "Default" (defaults).Subscription.PushSoldout)}}
+          {{template "switch-field" (dict "Name" "push_new" "Label" "新上架推送" "On" $cfg.Subscription.PushNew "Default" (defaults).Subscription.PushNew)}}
+          {{template "switch-field" (dict "Name" "push_price" "Label" "价格变动推送" "On" $cfg.Subscription.PushPrice "Default" (defaults).Subscription.PushPrice)}}
+          {{template "switch-field" (dict "Name" "notify_new_merchants" "Label" "有新商家时推送" "Desc" "StockPing 新收录商家时通知，无需订阅。" "On" $cfg.Stock.NotifyNewMerchants "Default" (defaults).Stock.NotifyNewMerchants)}}
       <div class="grid gap-5 sm:grid-cols-2">
         <div class="field"><label for="st-cd">冷却（分钟）</label><input type="number" id="st-cd" name="cooldown_min" min="0" max="10080" value="{{$cfg.Stock.CooldownMin}}" data-default="{{(defaults).Stock.CooldownMin}}"><p>同一套餐推送补货后，这段时间内不再推送。0 为关闭（默认）。</p></div>
         <div class="field"><label for="st-stale">时效（分钟）</label><input type="number" id="st-stale" name="stale_min" min="0" max="10080" value="{{$cfg.Stock.StaleMin}}" data-default="{{(defaults).Stock.StaleMin}}"><p>断线恢复后，超过时效的事件只记录不推送。0 为关闭（默认），补发全部。</p></div>
         <div class="field"><label for="st-keep">历史保存（天）</label><input type="number" id="st-keep" name="keep_days" min="0" max="365" value="{{$cfg.Stock.KeepDays}}" data-default="{{(defaults).Stock.KeepDays}}"><p>补货历史超过这个天数自动清理，0 为永久保存。默认 {{(defaults).Stock.KeepDays}} 天。</p></div>
       </div>
-      <div class="grid gap-5 border-t pt-5">
-        {{template "switch-field" (dict "Name" "exchange_enabled" "Label" "监控 DataWave 交易所" "Desc" "交易所的二手挂单会作为“DataWave 交易所”这家商家出现在补货规则里：新挂单算新上架，挂单改价算价格变动，卖出后自动从目录移除。" "On" $cfg.Stock.Exchange.Enabled "Default" (defaults).Stock.Exchange.Enabled)}}
-        <div class="grid gap-5 sm:grid-cols-2">
-          <div class="field"><label for="st-dw-token">交易所令牌</label><input type="password" id="st-dw-token" name="exchange_token" placeholder="{{if $cfg.Stock.Exchange.Token}}已加密保存，留空不修改{{else}}Cookie 里的 DataWave_token{{end}}" autocomplete="off"><p>登录 datawave.sh 后从浏览器 Cookie 复制 DataWave_token。持续轮询会自动续期，服务停超过闲置时限后需要在浏览器重新获取。</p></div>
-          <div class="field"><label for="st-dw-interval">刷新间隔（秒）</label><input type="number" id="st-dw-interval" name="exchange_interval" min="60" max="3600" value="{{$cfg.Stock.Exchange.IntervalSec}}" data-default="{{(defaults).Stock.Exchange.IntervalSec}}"><p>默认 {{(defaults).Stock.Exchange.IntervalSec}} 秒。挂单变化不频繁，一般 3 分钟足够。</p></div>
-        </div>
+          {{end}}
+        </form>
+      </section>
+      <footer>
+        <button type="button" class="btn" form="stock-preferences" data-variant="ghost" data-reset-defaults>{{template "icon" "refresh"}}恢复默认</button>
+        <button type="submit" form="stock-preferences" class="btn">保存</button>
+      </footer>
+      <button type="button" aria-label="关闭" data-subs-close>{{template "icon" "x"}}</button>
+    </div>
+  </dialog>
+  {{if $exchange}}
+    <div id="exchange-results" {{if $dw.Enabled}}hx-get="/stock/exchange" hx-trigger="every 30s, exchange-refresh from:body delay:2s" hx-select="#exchange-results" hx-swap="outerHTML"{{end}}>
+    {{with .Data.Exchange}}
+    <div class="sub-bar">
+      <div class="sub-meta">
+        <span class="dot" data-state="{{if $dw.Enabled}}{{if .LastError}}bad{{else if not .LastOK.IsZero}}ok{{end}}{{end}}"></span>
+        <strong>{{if not $dw.Enabled}}监控已关闭{{else if .LastError}}同步失败{{else if .LastOK.IsZero}}等待首次同步{{else}}鉴权成功 · 在售 {{.LastTotal}} 条{{end}}</strong>
+        {{if and $dw.Enabled (not .LastOK.IsZero)}}<span title="{{fmtFull .LastOK}}">上次成功 {{ago .LastOK}}</span>{{end}}
       </div>
-    </section>
-    <footer class="mt-6 flex items-center gap-2 border-t pt-4">
-      <button type="submit" class="btn">保存</button><button type="button" class="btn" data-variant="ghost" data-reset-defaults>{{template "icon" "refresh"}}恢复默认</button>
-    </footer>
-  </form>
-</details>
-{{end}}
-{{template "foot" .}}{{end}}
-
-{{/* 新建 / 编辑补货规则。商家 → 套餐两级列表：勾商家表示整家，展开后可只勾其中几款。 */}}
-{{define "stock-rule-form"}}{{template "head" .}}
-{{with .Data}}{{$r := .Rule}}
-<nav class="mb-2 text-sm text-muted-foreground"><a class="hover:text-foreground" href="/stock">补货规则</a> / {{if .New}}新建{{else}}{{$r.Name}}{{end}}</nav>
-{{template "page-title" (dict "Title" (or (and .New "新建补货规则") "编辑补货规则"))}}
-<form class="form grid max-w-4xl gap-6" hx-post="/stock/rules/{{if .New}}new{{else}}{{$r.ID}}{{end}}" hx-swap="none">
-  <div class="card">
-    <header><h2>基本信息</h2></header>
-    <section class="grid gap-5 sm:grid-cols-[1fr_auto] sm:items-end">
-      <div class="field"><label for="s-name">名称</label><input type="text" id="s-name" name="name" value="{{$r.Name}}" placeholder="留空按所选内容自动命名"><p>自动生成的名称会随所选内容更新；改成自己的名称后保持不变。</p></div>
-      <div class="flex flex-wrap gap-6 sm:pb-2">
-        <label class="flex items-center gap-2 text-sm font-medium"><input type="checkbox" role="switch" class="input" name="enabled" {{if $r.Enabled}}checked{{end}}>启用</label>
-        <label class="flex items-center gap-2 text-sm font-medium"><input type="checkbox" role="switch" class="input" name="push_soldout" {{if $r.PushSoldout}}checked{{end}}>售罄也推送</label>
-        <label class="flex items-center gap-2 text-sm font-medium" title="所选商家上架了之前没有的套餐时推送（只选几款时也按所属商家）"><input type="checkbox" role="switch" class="input" name="push_new" {{if $r.PushNew}}checked{{end}}>新上架也推送</label>
-        <label class="flex items-center gap-2 text-sm font-medium" title="规则涉及的套餐改价时推送，涨价与降价都推。不开也会记入补货历史"><input type="checkbox" role="switch" class="input" name="push_price" {{if $r.PushPrice}}checked{{end}}>价格变动也推送</label>
-      </div>
-    </section>
-  </div>
-
-  <div class="card picker">
-    <header>
-      <h2>选择商家与套餐</h2>
-      <p>勾选商家 = 整家所有套餐；展开商家可只勾其中几款。</p>
-    </header>
-    {{if .Tree}}
-    <section class="grid gap-3">
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div class="relative min-w-56 flex-1">
-          <span class="pointer-events-none absolute inset-y-0 start-3 flex items-center text-muted-foreground">{{template "icon" "search"}}</span>
-          <input type="search" class="input picker-search ps-9" placeholder="搜索商家、套餐或配置" aria-label="搜索商家或套餐">
-        </div>
-        <label class="flex items-center gap-2 text-sm"><input type="checkbox" class="input picker-instock">只看有货</label>
-        <span class="picker-count text-sm font-medium text-primary" aria-live="polite"></span>
-      </div>
-      <div class="picker-list max-h-[60vh] overflow-y-auto overscroll-contain rounded-lg border" data-picked="{{.Picked}}" data-catalog="/stock/catalog">
-      {{range .Tree}}{{$whole := inList .ID $r.Merchants}}
-        <details class="pm group/pm border-b last:border-b-0" data-merchant="{{.ID}}">
-          <summary class="sticky top-0 z-10 flex w-full items-center gap-3 bg-card px-3 py-2.5 hover:bg-muted/50 group-[.has-pick]/pm:bg-primary/5">
-            <input type="checkbox" class="input pm-check" name="merchants" value="{{.ID}}" {{if $whole}}checked{{end}} aria-label="整家：{{.Name}}">
-            <span class="pm-name font-medium">{{.Name}}</span>
-            <span class="pm-picked badge empty:hidden" data-variant="primary"></span>
-            <span class="ms-auto text-xs whitespace-nowrap text-muted-foreground tabular-nums"><span class="{{if .InStockNow}}text-success{{end}}">{{.InStockNow}}</span> / {{len .Items}}<span class="max-sm:hidden"> 有货</span></span>
-            <span class="text-muted-foreground transition-transform group-open/pm:rotate-180">{{template "icon" "chevron-down"}}</span>
-          </summary>
-          {{/* 套餐行由 app.js 在展开时按目录 JSON 渲染。 */}}
-          <ul class="pb-1"></ul>
-        </details>
-      {{end}}
-      </div>
-      {{/* 已勾选的单款套餐：由 app.js 同步成隐藏字段随表单提交（未展开的商家没有复选框）。 */}}
-      <div class="picker-hidden" hidden></div>
-    </section>
+      {{if $dw.Enabled}}<button class="btn" type="button" data-variant="outline" data-size="sm" hx-post="/actions/run/exchange" hx-swap="none">{{template "icon" "refresh"}}立即同步</button>{{end}}
+    </div>
+    {{if and $dw.Enabled .LastError}}<div class="alert mb-4" role="alert">{{template "icon" "alert"}}<h2>本轮未更新</h2><section>{{.LastError}}</section></div>{{end}}
+    {{end}}
+    {{if not $dw.Enabled}}
+      {{template "empty" (dict "Icon" "package" "Title" "交易所监控未开启" "Desc" "打开交易所设置，填写令牌并启用监控。")}}
+    {{else if .Data.Listings}}
+      <div class="sub-bar"><h2>{{if or .Data.Exchange.LastError .Data.Exchange.LastOK.IsZero}}上次同步的挂单{{else}}在售挂单{{end}}</h2><a class="sub-link" href="https://datawave.sh/console/exchange" target="_blank" rel="noopener noreferrer">前往交易所 {{template "icon" "external"}}</a></div>
+      <div class="sub-list">{{range .Data.Listings}}
+        <div class="sub-listing"><div><strong>{{.Name}}</strong><div class="sub-muted">{{.Line}}</div></div><div class="sub-spec">{{.SpecText}}</div><strong>{{.PriceText}}</strong></div>
+      {{end}}</div>
+    {{else if or .Data.Exchange.LastError .Data.Exchange.LastOK.IsZero}}
+      {{template "empty" (dict "Icon" "package" "Title" "暂无可用挂单数据" "Desc" "同步成功后将在这里显示挂单。")}}
     {{else}}
-    <section>{{template "empty" (dict "Icon" "package" "Title" "商家目录还没有获取到" "Desc" "目录每 30 分钟自动更新，也可以在补货规则页顶部点“立即更新”。")}}</section>
+      {{template "empty" (dict "Icon" "package" "Title" "暂无在售挂单" "Desc" "下次同步时会自动检查新挂单。")}}
     {{end}}
-    {{if .Missing}}
-    <footer class="border-t">
-      <div class="alert" role="status">{{template "icon" "alert"}}<h2>以下套餐在目录里已找不到</h2>
-        <section><p>可能已下架或改了 ID。取消勾选后保存即可移除。</p>
-          <div class="flex flex-wrap gap-2">{{range .Missing}}{{template "chip" (dict "Name" "products" "Value" . "Label" . "On" true)}}{{end}}</div>
-        </section>
+    </div>
+  {{else}}
+    <div class="sub-bar">
+      <div class="sub-meta">
+        <span class="dot" data-state="{{if $cfg.Stock.Enabled}}ok{{end}}"></span>
+        <strong>{{if $cfg.Stock.Enabled}}监控已开启{{else}}补货监控已停用{{end}}</strong>
+        <span data-counts></span>
       </div>
-    </footer>
+      {{if eq .Tab "merchants"}}<div class="sub-meta">{{if .Data.FetchedAt}}目录更新于 {{ago .Data.FetchedAt}}{{end}}<button class="btn" type="button" data-variant="ghost" data-size="sm" hx-post="/stock/refresh" hx-swap="none">{{template "icon" "refresh"}}立即更新</button></div>{{end}}
+    </div>
+    {{if eq .Tab "merchants"}}
+      <div class="sub-tools">
+        <label class="sub-search">{{template "icon" "search"}}<input type="search" class="input" placeholder="搜索商家、系列、套餐或配置" aria-label="搜索商家、系列、套餐或配置" data-search></label>
+        <label><input type="checkbox" class="input" data-stock>仅看有货</label>
+        <label><input type="checkbox" class="input" data-subscribed>仅看已订阅</label>
+      </div>
+    {{else}}
+      <div class="sub-bar"><div class="sub-filters" data-filters></div><button class="btn" data-size="sm" type="button" data-add-keyword>{{template "icon" "plus"}}添加关键词</button></div>
+      <form class="sub-keyword" hidden>
+        <label for="sub-word">关键词</label><input class="input" required id="sub-word" autocomplete="off" placeholder="如 CN2 GIA" aria-describedby="sub-word-help">
+        <button type="submit" class="btn">订阅</button><button type="button" class="btn" data-variant="ghost" data-cancel>取消</button>
+        <p id="sub-word-help">商家名、系列、套餐名或配置包含任一关键词就会匹配，也适用于新上架套餐。</p>
+      </form>
     {{end}}
-  </div>
-
-  <div class="flex items-center gap-2">
-    <button type="submit" class="btn">保存规则</button>
-    <a class="btn" data-variant="ghost" href="/stock">取消</a>
-  </div>
-</form>
-{{end}}
+    <div role="status" class="sub-message" aria-live="polite"></div>
+    <div data-results aria-busy="true">正在加载订阅与商家目录…</div>
+    <noscript>需要启用 JavaScript 才能管理订阅。</noscript>
+  {{end}}
+</div>
 {{template "foot" .}}{{end}}
 
 {{define "stock-row"}}
@@ -180,9 +134,9 @@
 {{template "pager" (dict "Pager" .Pager "Target" "#stock-list")}}
 {{else}}
   {{if or .Query.Merchant .Query.Type .Query.Q}}{{template "empty" (dict "Icon" "search" "Title" "没有符合筛选条件的记录" "Desc" "换个商家或关键词试试。")}}
-  {{else if eq .Query.View "all"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有收到补货事件" "Desc" "只有启用的规则涉及的商家才会请求事件。")}}
-  {{else if eq .Query.View "outside"}}{{template "empty" (dict "Icon" "inbox" "Title" "没有规则外的事件" "Desc" "只请求规则涉及的商家的事件，规则外的通常很少。")}}
-  {{else if eq .Query.View "unpushed"}}{{template "empty" (dict "Icon" "inbox" "Title" "没有未推送的事件" "Desc" "规则涉及的事件都已推送。售罄不推送、冷却、过期或推送失败的会出现在这里。")}}
+  {{else if eq .Query.View "all"}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有收到补货事件" "Desc" "可在商家订阅中添加关注的商家，或独立开启交易所监控。")}}
+  {{else if eq .Query.View "outside"}}{{template "empty" (dict "Icon" "inbox" "Title" "没有订阅外的事件" "Desc" "未命中订阅的套餐事件会显示在这里。")}}
+  {{else if eq .Query.View "unpushed"}}{{template "empty" (dict "Icon" "inbox" "Title" "没有未推送的事件" "Desc" "售罄不推送、冷却、过期或推送失败的会出现在这里。")}}
   {{else}}{{template "empty" (dict "Icon" "inbox" "Title" "还没有推送过补货通知" "Desc" "可以把范围切换到“全部事件”看看。")}}{{end}}
   {{if gt .Pager.Page 1}}<p class="mt-3 text-center text-sm"><a class="text-primary hover:underline" href="{{.Pager.URL 1}}">回到第 1 页</a></p>{{end}}
 {{end}}
@@ -190,18 +144,18 @@
 {{end}}
 
 {{define "stock-history"}}{{template "head" .}}
-{{template "page-title" (dict "Title" "补货" "Desc" (printf "补货、售罄、规则商家的新上架与改价，以及新收录的商家。%s" (keepText .Cfg.Stock.KeepDays)))}}
+{{template "page-title" (dict "Title" "补货" "Desc" (printf "查看补货、售罄、上架、改价及新商家通知。%s" (keepText .Cfg.Stock.KeepDays)))}}
 {{template "stock-nav" .Tab}}
 {{with .Data}}
 {{/* 换筛选条件时回到第 1 页（不带 page）；每页条数保留。 */}}
-<form class="toolbar" hx-get="/stock/history" hx-target="#stock-list" hx-swap="outerHTML" hx-trigger="change, input from:input[name=q] delay:400ms" onsubmit="return false">
+<form class="toolbar" action="/stock/history" hx-get="/stock/history" hx-target="#stock-list" hx-swap="outerHTML" hx-trigger="submit, change, input from:input[name=q] delay:400ms">
   <input type="hidden" name="size" value="{{.Pager.Size}}">
-  {{/* 范围：除“全部”外互不重叠。规则涉及的事件分已推送 / 未推送，规则不涉及的单独一类。 */}}
-  <select class="select" name="view" aria-label="范围" data-default="" title="已推送：实际推送过的；未推送：规则涉及或新商家、但没推出去的（售罄不推送、冷却、过期、推送失败、开关关闭等）；规则外：规则不涉及的商家的事件">
+  {{/* 范围：除“全部”外互不重叠。订阅涉及的事件分已推送 / 未推送，订阅不涉及的单独一类。 */}}
+  <select class="select" name="view" aria-label="范围" data-default="" title="已推送：实际推送过的；未推送：订阅涉及或新商家、但没推出去的（售罄不推送、冷却、过期、推送失败、开关关闭等）；订阅外：订阅不涉及的商家的事件">
     <option value="all" {{if eq .Query.View "all"}}selected{{end}}>全部事件</option>
     <option value="" {{if eq .Query.View ""}}selected{{end}}>已推送</option>
     <option value="unpushed" {{if eq .Query.View "unpushed"}}selected{{end}}>未推送</option>
-    <option value="outside" {{if eq .Query.View "outside"}}selected{{end}}>规则外</option>
+    <option value="outside" {{if eq .Query.View "outside"}}selected{{end}}>订阅外</option>
   </select>
   <select class="select" name="merchant" aria-label="商家" data-default="">
     <option value="">全部商家</option>

@@ -24,7 +24,7 @@ func TestTemplatesParse(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"dashboard", "digests", "digest-settings", "digest-list", "item-rules", "item-rule-form", "items-history",
-		"item-list", "stock-rules", "stock-rule-form", "stock-history", "stock-list", "rule-toggle", "dialogs", "status-rows", "pager", "bulk-bar"} {
+		"item-list", "stock-subscriptions", "stock-history", "stock-list", "rule-toggle", "dialogs", "status-rows", "pager", "bulk-bar"} {
 		if s.tmpl.Lookup(name) == nil {
 			t.Errorf("缺少模板 %s", name)
 		}
@@ -38,7 +38,7 @@ func testSession(t *testing.T) (*Server, func(path string) string, func(path str
 	cat, _ := json.Marshal(app.Catalog{FetchedAt: time.Now(),
 		Merchants: []source.Merchant{{ID: "dmit", Name: "DMIT", Products: 2}, {ID: "bwh", Name: "BandwagonHost", Products: 1}},
 		Products: []source.Product{
-			{ID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", InStock: true, SpecText: "2C2G", Price: &source.Price{Amount: &amt, Text: "$12.5/月"}},
+			{ID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", Line: "Premium", InStock: true, SpecText: "2C2G", Price: &source.Price{Amount: &amt, Text: "$12.5/月"}},
 			{ID: "dmit:2", Merchant: "dmit", MerchantName: "DMIT", Name: "HKG.Lite", Status: "sold_out"},
 			{ID: "bwh:9", Merchant: "bwh", MerchantName: "BandwagonHost", Name: "THE PLAN", Status: "sold_out"},
 		},
@@ -86,7 +86,7 @@ func TestPagesRender(t *testing.T) {
 	s.App.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 2, Type: "soldout", TS: now, ProductID: "dmit:2", Merchant: "dmit", MerchantName: "DMIT", Name: "HKG.Lite", Matched: true, MatchReason: "DMIT 整家（售罄不推送）", PushStatus: store.PushNone})
 	s.App.Store.InsertStockEvent(ctx, &store.StockEvent{Seq: 3, Type: "price", TS: now, ProductID: "dmit:1", Merchant: "dmit", MerchantName: "DMIT", Name: "LAX.Pro", Price: "$9.9/月", OldPrice: "$12.5/月", Matched: false, MatchReason: "DMIT 整家（价格变动不推送）", PushStatus: store.PushNone})
 	s.App.UpdateConfig(ctx, func(c *config.Config) error {
-		c.StockRules = []config.StockRule{{ID: "s1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}}, {ID: "s2", Name: "老套餐", Enabled: false, Products: []string{"gone:9"}}}
+		c.Subscription.Merchants = []string{"dmit"}
 		// 默认配置不预置文章规则，这里建一条用于渲染列表与规则表单。
 		c.ItemRules = []config.ItemRule{{ID: "ir1", Name: "NodeSeek 补货与优惠", Enabled: true, Sources: []string{config.NodeSeek}, Push: true,
 			Match: config.Rules{Scope: "all", Keywords: []string{"补货"}}}}
@@ -141,27 +141,25 @@ func TestPagesRender(t *testing.T) {
 	get("/items/history")
 	get("/items/rules/new")
 	get("/items/rules/ir1")
-	if r := get("/stock"); !strings.Contains(r, "DMIT 整家") || !strings.Contains(r, "补货设置") || strings.Contains(r, "mcard") {
-		t.Error("补货规则页应列出规则与补货设置，不再有商家卡片墙")
-	} else if !strings.Contains(r, "监控 DataWave 交易所") || !strings.Contains(r, `name="exchange_token"`) {
-		t.Error("补货设置里应有交易所监控的开关与令牌输入")
+	if r := get("/stock"); !strings.Contains(r, "商家订阅") || strings.Contains(r, `name="exchange_token"`) {
+		t.Error("商家订阅和交易所设置应分开")
 	}
-	form := get("/stock/rules/s2")
-	for _, want := range []string{"BandwagonHost", "gone:9", "目录里已找不到", `data-catalog="/stock/catalog"`} {
-		if !strings.Contains(form, want) {
-			t.Errorf("补货规则表单缺少 %q", want)
-		}
+	get("/stock/mine")
+	if r := get("/stock/exchange"); !strings.Contains(r, `name="exchange_token"`) {
+		t.Error("交易所缺少令牌输入")
 	}
-	if strings.Contains(form, "LAX.Pro") {
-		t.Error("套餐列表应由前端按需渲染，不应出现在页面里")
+	var catalog struct {
+		Merchants    []catalogMerchant
+		Subscription config.StockSubscription
 	}
-	// 套餐目录 JSON：按商家分组，字段顺序固定。
-	var catalog map[string][][]any
 	if err := json.Unmarshal([]byte(get("/stock/catalog")), &catalog); err != nil {
-		t.Fatalf("套餐目录不是合法 JSON: %v", err)
+		t.Fatal(err)
 	}
-	if rows := catalog["dmit"]; len(rows) != 2 || rows[1][1] != "LAX.Pro" || rows[1][4] != "$12.5/月" || rows[1][6] != float64(1) {
-		t.Errorf("套餐目录内容错误: %v", catalog["dmit"])
+	if len(catalog.Merchants) != 2 || len(catalog.Subscription.Merchants) != 1 {
+		t.Fatalf("目录或订阅错误: %+v", catalog)
+	}
+	if rows := catalog.Merchants[1].Items; len(rows) != 2 || rows[1][1] != "LAX.Pro" || rows[1][2] != "Premium" || rows[1][4] != "$12.5/月" || rows[1][6] != float64(1) {
+		t.Fatalf("套餐目录错误: %v", rows)
 	}
 	hist := get("/stock/history")
 	if !strings.Contains(hist, "LAX.Pro") || strings.Contains(hist, "HKG.Lite") {
@@ -186,83 +184,44 @@ func TestPagesRender(t *testing.T) {
 	}
 }
 
-// 补货轮询由启用的补货规则驱动：没有规则时不请求事件接口，界面要说明原因而不是显示"收到 0 条事件"。
-func TestStockIdleWithoutRules(t *testing.T) {
+// 补货轮询由启用的补货订阅驱动：没有规则时不请求事件接口，界面要说明原因而不是显示"收到 0 条事件"。
+func TestStockIdleWithoutSubscriptions(t *testing.T) {
 	_, get, hx := testSession(t)
-	if dash := get("/"); !strings.Contains(dash, "未配置启用的补货规则，暂不轮询") || strings.Contains(dash, "本次运行收到 0 条事件") {
-		t.Error("没有补货规则时状态表应说明暂不轮询")
+	if dash := get("/"); !strings.Contains(dash, "暂无匹配的订阅，暂不轮询") || strings.Contains(dash, "本次运行收到 0 条事件") {
+		t.Error("没有补货订阅时状态表应说明暂不轮询")
 	}
 	if w := hx("/actions/run/stock", url.Values{}); !strings.Contains(w.Body.String(), `data-flash="error"`) {
-		t.Errorf("没有补货规则时立即运行应提示原因，得到 %.200s", w.Body.String())
+		t.Errorf("没有补货订阅时立即运行应提示原因，得到 %.200s", w.Body.String())
 	}
 }
 
-func TestStockRuleCRUD(t *testing.T) {
+func TestSubscribe(t *testing.T) {
 	s, get, hx := testSession(t)
-	// 新建：勾了 DMIT 整家，又单独勾了 dmit:1（应去重）和 bwh:9；名称留空自动命名。
-	if !strings.Contains(get("/stock/rules/new"), `name="push_new" checked`) {
-		t.Error("新建补货规则时“新上架也推送”默认应开启")
+	change := func(kind, value, on string) int {
+		t.Helper()
+		return hx("/stock/subscription", url.Values{"kind": {kind}, "merchant": {"dmit"}, "value": {value}, "enabled": {on}}).Code
 	}
-	w := hx("/stock/rules/new", url.Values{"enabled": {"on"}, "push_new": {"on"}, "merchants": {"dmit"}, "products": {"dmit:1", "bwh:9"}})
-	if w.Header().Get("HX-Redirect") != "/stock" {
-		t.Fatalf("保存后应跳回规则列表: %d %s", w.Code, w.Body.String())
+	for _, pair := range [][2]string{{"product", "dmit:1"}, {"series", "Premium"}, {"merchant", "dmit"}, {"keyword", "LAX"}, {"keyword", "lax"}} {
+		if change(pair[0], pair[1], "true") != 200 {
+			t.Fatal(pair)
+		}
 	}
-	rules := s.App.Config().StockRules
-	if !rules[0].PushNew {
-		t.Error("应保存“新上架也推送”")
+	change("merchant", "dmit", "false")
+	sub := s.App.Config().Subscription
+	if len(sub.Merchants) != 0 || len(sub.Series) != 1 || len(sub.Products) != 1 || len(sub.Keywords) != 1 {
+		t.Fatalf("独立订阅错误: %+v", sub)
 	}
-	if len(rules) != 1 || len(rules[0].Merchants) != 1 || len(rules[0].Products) != 1 || rules[0].Products[0] != "bwh:9" {
-		t.Fatalf("整家已覆盖的套餐不应重复保存: %+v", rules)
+	if change("product", "gone:100", "true") != 400 || change("merchant", config.ExchangeMerchant, "true") != 400 || change("keyword", "  ", "true") != 400 {
+		t.Error("应拒绝无效订阅")
 	}
-	if rules[0].Name != "1 家商家、1 款套餐" {
-		t.Errorf("自动命名 = %q", rules[0].Name)
+	if change("product", "gone:100", "false") != 200 {
+		t.Error("应该能取消下架商品")
 	}
-	if got := s.App.Config().EventMerchants(); len(got) != 2 {
-		t.Errorf("监听商家 = %v", got)
+	if !strings.Contains(get("/stock/catalog"), `"keywords":["LAX"]`) {
+		t.Error("未返回最新订阅")
 	}
-	id := rules[0].ID
-
-	// 清空名称保存：按选择自动命名，返回跳转而不是错误。
-	if w := hx("/stock/rules/"+id, url.Values{"enabled": {"on"}, "name": {""}, "merchants": {"dmit", "bwh"}}); w.Header().Get("HX-Redirect") != "/stock" {
-		t.Fatalf("清空名称应能保存: %d %s", w.Code, w.Body.String())
-	}
-	if r := s.App.Config().StockRules[0]; r.Name != "DMIT、BandwagonHost 整家" {
-		t.Errorf("多家整家自动命名 = %q", r.Name)
-	}
-
-	// 编辑：只选两款 DMIT 套餐。
-	hx("/stock/rules/"+id, url.Values{"enabled": {"on"}, "products": {"dmit:1", "dmit:2"}})
-	if r := s.App.Config().StockRules[0]; r.Name != "DMIT 2 款" || len(r.Merchants) != 0 {
-		t.Errorf("编辑后 = %+v", r)
-	}
-	// 表单带回的仍是自动生成的旧名称：按新选择重新命名。
-	hx("/stock/rules/"+id, url.Values{"enabled": {"on"}, "name": {"DMIT 2 款"}, "merchants": {"dmit"}})
-	if r := s.App.Config().StockRules[0]; r.Name != "DMIT 整家" {
-		t.Errorf("自动名称应随选择更新，得到 %q", r.Name)
-	}
-	// 自己起的名称：改选择后保持不变。
-	hx("/stock/rules/"+id, url.Values{"enabled": {"on"}, "name": {"我的 DMIT"}, "merchants": {"dmit"}})
-	hx("/stock/rules/"+id, url.Values{"enabled": {"on"}, "name": {"我的 DMIT"}, "merchants": {"dmit", "bwh"}})
-	if r := s.App.Config().StockRules[0]; r.Name != "我的 DMIT" {
-		t.Errorf("自定义名称不应被覆盖，得到 %q", r.Name)
-	}
-	// 什么都不选：拒绝保存。
-	if w := hx("/stock/rules/"+id, url.Values{"name": {"空"}}); !strings.Contains(w.Body.String(), "至少要选") {
-		t.Errorf("空规则应拒绝: %s", w.Body.String())
-	}
-	// 开关与删除。
-	if w := hx("/rules/stock/"+id+"/toggle", nil); !strings.Contains(w.Body.String(), "toggle") || s.App.Config().StockRules[0].Enabled {
-		t.Error("开关应停用规则")
-	}
-	if len(s.App.Config().EventMerchants()) != 0 {
-		t.Error("停用后不应再监听")
-	}
-	hx("/rules/stock/"+id+"/delete", nil)
-	if len(s.App.Config().StockRules) != 0 {
-		t.Error("删除失败")
-	}
-	if w := hx("/rules/stock/nope/toggle", nil); w.Code != http.StatusNotFound {
-		t.Errorf("不存在的规则应 404，得到 %d", w.Code)
+	if hx("/stock/rules/new", nil).Code != 404 {
+		t.Error("旧规则入口应移除")
 	}
 }
 
@@ -315,6 +274,23 @@ func TestItemRuleSave(t *testing.T) {
 	c := s.App.Config()
 	if !c.Feeds["nodeseek"].Enabled || c.Feeds["nodeseek"].IntervalSec != 30 || c.Feeds["meowblog"].Enabled {
 		t.Errorf("来源设置未生效: %+v", c.Feeds)
+	}
+	if c.Feeds["meowblog"].MaxAgeHours != 72 {
+		t.Fatal("旧表单不应覆盖时效")
+	}
+	form := url.Values{"nodeseek_interval": {"30"}, "meowblog_interval": {"600"}, "gwvps_interval": {"900"},
+		"nodeseek_max_age_hours": {"0"}, "meowblog_max_age_hours": {"120"}, "gwvps_max_age_hours": {"720"}}
+	hx("/settings/feeds", form)
+	feeds := s.App.Config().Feeds
+	if feeds["nodeseek"].MaxAgeHours != 0 || feeds["meowblog"].MaxAgeHours != 120 || feeds["gwvps"].MaxAgeHours != 720 {
+		t.Fatalf("时效未保存: %+v", feeds)
+	}
+	for _, bad := range []string{"", "-1", "1.5", "721"} {
+		form.Set("meowblog_max_age_hours", bad)
+		hx("/settings/feeds", form)
+		if s.App.Config().Feeds["meowblog"].MaxAgeHours != 120 {
+			t.Fatalf("不应保存无效时效 %q", bad)
+		}
 	}
 }
 
@@ -378,11 +354,11 @@ func TestHistoryPagingDeleteAndKeepDays(t *testing.T) {
 	if w := hx("/settings/stock", url.Values{"keep_days": {"999"}}); !strings.Contains(w.Body.String(), "保存天数") {
 		t.Errorf("超出范围应拒绝: %s", w.Body.String())
 	}
-	// 交易所监控与补货共用补货设置：启用时必须有令牌，令牌与间隔一起保存。
-	if w := hx("/settings/stock", url.Values{"enabled": {"on"}, "keep_days": {"14"}, "exchange_enabled": {"on"}}); !strings.Contains(w.Body.String(), "DataWave_token") {
+	// 交易所监控独立设置：启用时必须有令牌，令牌与间隔一起保存。
+	if w := hx("/settings/exchange", url.Values{"exchange_enabled": {"on"}}); !strings.Contains(w.Body.String(), "DataWave_token") {
 		t.Errorf("启用交易所但没填令牌应提示: %s", w.Body.String())
 	}
-	hx("/settings/stock", url.Values{"enabled": {"on"}, "keep_days": {"14"}, "exchange_enabled": {"on"}, "exchange_token": {"tok"}, "exchange_interval": {"300"}})
+	hx("/settings/exchange", url.Values{"exchange_enabled": {"on"}, "exchange_token": {"tok"}, "exchange_interval": {"300"}})
 	if c := s.App.Config(); !c.Stock.Exchange.Enabled || c.Stock.Exchange.Token != "tok" || c.Stock.Exchange.IntervalSec != 300 {
 		t.Errorf("交易所设置未保存: %+v", c.Stock.Exchange)
 	}

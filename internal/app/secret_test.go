@@ -107,7 +107,7 @@ func TestMonitoringNotBlockedBySlowPush(t *testing.T) {
 	a.Meow.Base = slow.URL
 
 	cfg := a.Config().Clone()
-	cfg.StockRules = []config.StockRule{{ID: "r1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}}}
+	cfg.Subscription = config.StockSubscription{Merchants: []string{"dmit"}, PushRestock: true}
 	if err := a.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestCooldownCountsPendingPush(t *testing.T) {
 	ctx := context.Background()
 	cfg := a.Config().Clone()
 	cfg.Stock.CooldownMin = 10
-	cfg.StockRules = []config.StockRule{{ID: "r1", Name: "DMIT 整家", Enabled: true, Merchants: []string{"dmit"}}}
+	cfg.Subscription = config.StockSubscription{Merchants: []string{"dmit"}, PushRestock: true}
 	if err := a.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
